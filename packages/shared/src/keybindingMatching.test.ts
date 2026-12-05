@@ -39,6 +39,13 @@ describe("resolveEventKeys", () => {
     expect(keys.has("arrowright")).toBe(true);
     expect(keys.has("f")).toBe(false);
   });
+
+  it("reads an Unidentified key on the Space key as Space, as Electron sends Ctrl+Space on Wayland", () => {
+    const ctrlSpace = event("Unidentified", { code: "Space", ctrlKey: true });
+    expect(
+      matchesKeybindingShortcut(ctrlSpace, { ...shortcut(" "), ctrlKey: true }, "Linux x86_64"),
+    ).toBe(true);
+  });
 });
 
 describe("matchesKeybindingShortcutModifiers", () => {

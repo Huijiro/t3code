@@ -95,6 +95,8 @@ export function shortcutKeyFromEvent(
 ): string {
   const layoutKey = normalizeEventKey(event.key);
   if (/^[a-z]$/.test(layoutKey)) return layoutKey;
+  // Electron on Linux Wayland reports Ctrl+Space as "Unidentified"; the physical key is still Space.
+  if (layoutKey === "unidentified" && event.code === "Space") return " ";
   const mappedKey = event.code ? keyboardLayoutMap?.get(event.code)?.toLowerCase() : undefined;
   if (mappedKey && /^[a-z]$/.test(mappedKey)) return mappedKey;
   // Only the US layout's glyph at its own key: other layouts and AltGr keep their character.
