@@ -1,4 +1,4 @@
-import { KeybindingRule, KeybindingsConfig } from "@t3tools/contracts";
+import { isKeybindingChordRule, KeybindingRule, KeybindingsConfig } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { assertFailure } from "@effect/vitest/utils";
@@ -201,6 +201,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       assert.deepEqual(
         configState.keybindings
           .filter((entry) => entry.command === "commandPalette.toggle")
+          .filter(isKeybindingChordRule)
           .map((entry) => entry.shortcut.key),
         ["k"],
       );
@@ -244,6 +245,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         const configState = yield* keybindings.loadConfigState;
         assert.deepEqual(
           configState.keybindings
+            .filter(isKeybindingChordRule)
             .filter((entry) => entry.shortcut.key === "b" && entry.shortcut.shiftKey)
             .map((entry) => entry.command),
           ["threadPanel.toggle", "script.custom-panel.run", "script.custom-composer.run"],

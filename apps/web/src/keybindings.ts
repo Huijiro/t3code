@@ -2,7 +2,10 @@ import {
   type KeybindingCommand,
   type KeybindingShortcut,
   type KeybindingWhenNode,
-  type ResolvedKeybindingRule,
+  type ResolvedKeybindingChordRule,
+  type KeybindingSequenceStep,
+  isKeybindingChordRule,
+  KEYBINDING_LEADER_STEP,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -21,8 +24,10 @@ import {
   type ShortcutEventLike as SharedShortcutEventLike,
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
+  matchesKeybindingShortcut,
   shiftedBracketKey,
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
+  type KeySequenceCandidate,
 } from "@t3tools/shared/keybindings";
 import { isElectron } from "./env";
 import { isEditableFocused } from "./lib/editableFocus";
@@ -139,7 +144,7 @@ export function shortcutConflictKey(
 }
 
 export function shortcutForContext(
-  binding: ResolvedKeybindingRule,
+  binding: ResolvedKeybindingChordRule,
   context: Partial<ShortcutMatchContext>,
 ) {
   return resolveShortcutForComposerModifier(binding, Boolean(context.composerRequiresModifier));
@@ -156,7 +161,7 @@ export function effectiveShortcutsForCommand(
   let firstCommandIndex = -1;
   for (let index = 0; index < keybindings.length; index += 1) {
     const binding = keybindings[index];
-    if (!binding || binding.command !== command) continue;
+    if (!binding || binding.command !== command || !isKeybindingChordRule(binding)) continue;
     if (firstCommandIndex === -1) firstCommandIndex = index;
     const key = binding.shortcut.key;
     if (singleKey === null) {
@@ -175,7 +180,7 @@ export function effectiveShortcutsForCommand(
 
   for (let index = keybindings.length - 1; index >= firstCommandIndex; index -= 1) {
     const binding = keybindings[index];
-    if (!binding) continue;
+    if (!binding || !isKeybindingChordRule(binding)) continue;
     const key = binding.shortcut.key;
     if (boundKeys === null ? key !== singleKey : !boundKeys.has(key)) continue;
     if (!matchesWhenClause(binding.whenAst, context)) continue;
@@ -241,6 +246,8 @@ function bindingIndexesByKey(
   if (indexesByKey) return indexesByKey;
   const built = new Map<string, number[]>();
   keybindings.forEach((binding, index) => {
+    // Sequences are matched step by step by the dispatcher, never as a single keydown.
+    if (!isKeybindingChordRule(binding)) return;
     const indexes = built.get(binding.shortcut.key);
     if (indexes) indexes.push(index);
     else built.set(binding.shortcut.key, [index]);
@@ -272,17 +279,21 @@ function matchShortcutCommand(
     if (indexes) candidates.push(...indexes);
   }
   if (candidates.length === 0) return null;
+  const chordAt = (index: number) => {
+    const binding = keybindings[index];
+    return binding && isKeybindingChordRule(binding) ? binding : undefined;
+  };
   // A typed symbol ranks first, then the bracket a Shift-typed brace stands for; the US position
   // is only a fallback (a JIS "[" key sits at BracketRight and must not resolve to "]").
   const typedKey = normalizeEventKey(event.key);
   const bracketKey = shiftedBracketKey(event);
   const typedSymbol = SHORTCUT_SYMBOL_KEYS.has(typedKey) || bracketKey ? typedKey : undefined;
   const typedRank = (index: number) => {
-    const key = keybindings[index]?.shortcut.key;
+    const key = chordAt(index)?.shortcut.key;
     return key === typedSymbol ? 2 : key === bracketKey ? 1 : 0;
   };
   candidates.sort((left, right) => typedRank(right) - typedRank(left) || right - left);
-  const matchesKey = (binding: ResolvedKeybindingRule) => {
+  const matchesKey = (binding: ResolvedKeybindingChordRule) => {
     const modifierShortcut = resolveShortcutForComposerModifier(binding, true);
     return (
       matchesEvent(binding.shortcut) ||
@@ -293,7 +304,7 @@ function matchShortcutCommand(
   if (
     matchCommand &&
     !candidates.some((index) => {
-      const binding = keybindings[index];
+      const binding = chordAt(index);
       return binding !== undefined && matchCommand(binding.command) && matchesKey(binding);
     })
   ) {
@@ -318,7 +329,7 @@ function matchShortcutCommand(
   };
 
   for (const index of candidates) {
-    const binding = keybindings[index];
+    const binding = chordAt(index);
     if (!binding) continue;
     if (!matchesKey(binding)) continue;
     const bindingContext = readContext();
@@ -328,6 +339,74 @@ function matchShortcutCommand(
     return binding.command;
   }
   return null;
+}
+
+export interface ActiveKeySequence extends KeySequenceCandidate<KeybindingCommand> {
+  /** The rule's own steps, so labels can say "Leader" instead of its chord. */
+  readonly sequence: ReadonlyArray<KeybindingSequenceStep>;
+}
+
+/** Sequences that can start in this context, with `"leader"` replaced by the active leader. */
+export function activeKeySequences(
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): ActiveKeySequence[] {
+  const context = resolveContext(options);
+  let leader: KeybindingShortcut | null = null;
+  for (const binding of keybindings) {
+    if (
+      binding.command === "leader" &&
+      isKeybindingChordRule(binding) &&
+      matchesWhenClause(binding.whenAst, context)
+    )
+      leader = binding.shortcut;
+  }
+  const sequences: ActiveKeySequence[] = [];
+  for (const binding of keybindings) {
+    if (isKeybindingChordRule(binding) || !matchesWhenClause(binding.whenAst, context)) continue;
+    const steps: KeybindingShortcut[] = [];
+    for (const step of binding.sequence) {
+      const shortcut = step === KEYBINDING_LEADER_STEP ? leader : step;
+      if (!shortcut) break;
+      steps.push(shortcut);
+    }
+    if (steps.length === binding.sequence.length)
+      sequences.push({ command: binding.command, steps, sequence: binding.sequence });
+  }
+  return sequences;
+}
+
+export function keyDownMatchesShortcut(
+  event: ShortcutEventLike,
+  shortcut: KeybindingShortcut,
+  platform = navigator.platform,
+): boolean {
+  return matchesKeybindingShortcut(event, shortcut, platform, getKeyboardLayoutMap());
+}
+
+export function keySequenceStepLabel(
+  step: KeybindingSequenceStep,
+  leaderLabel: string,
+  platform = navigator.platform,
+): string {
+  return step === KEYBINDING_LEADER_STEP ? leaderLabel : formatShortcutLabel(step, platform);
+}
+
+const chordKeybindingsCache = new WeakMap<
+  ResolvedKeybindingsConfig,
+  ReadonlyArray<ResolvedKeybindingChordRule>
+>();
+
+/** The single-chord rules, for owners that only know chords (the OS, a sandboxed page). */
+export function chordKeybindings(
+  keybindings: ResolvedKeybindingsConfig,
+): ReadonlyArray<ResolvedKeybindingChordRule> {
+  let chords = chordKeybindingsCache.get(keybindings);
+  if (!chords) {
+    chords = keybindings.filter(isKeybindingChordRule);
+    chordKeybindingsCache.set(keybindings, chords);
+  }
+  return chords;
 }
 
 const chatKeybindingsCache = new WeakMap<

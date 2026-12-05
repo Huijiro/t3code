@@ -1,4 +1,5 @@
 import {
+  isKeybindingChordRule,
   KeybindingRule as KeybindingRuleSchema,
   type KeybindingCommand,
   type KeybindingRule,
@@ -23,7 +24,7 @@ function normalizeProjectScriptKeybindingInput(
 export function decodeProjectScriptKeybindingRule(input: {
   keybinding: string | null | undefined;
   command: KeybindingCommand | null;
-}): KeybindingRule | null {
+}): (KeybindingRule & { readonly key: string }) | null {
   const normalizedKey = normalizeProjectScriptKeybindingInput(input.keybinding);
   if (!normalizedKey) return null;
 
@@ -38,7 +39,7 @@ export function decodeProjectScriptKeybindingRule(input: {
   if (decoded._tag === "None") {
     throw new Error(m(PROJECT_SCRIPT_KEYBINDING_INVALID_MESSAGE));
   }
-  return decoded.value;
+  return { ...decoded.value, key: normalizedKey };
 }
 
 export function keybindingValueForCommand(
@@ -48,7 +49,13 @@ export function keybindingValueForCommand(
   if (command === null) return null;
   for (let index = keybindings.length - 1; index >= 0; index -= 1) {
     const binding = keybindings[index];
-    if (!binding || binding.command !== command || binding.whenAst) continue;
+    if (
+      !binding ||
+      binding.command !== command ||
+      binding.whenAst ||
+      !isKeybindingChordRule(binding)
+    )
+      continue;
 
     const parts: string[] = [];
     if (binding.shortcut.modKey) parts.push("mod");

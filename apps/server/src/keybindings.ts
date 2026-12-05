@@ -1,10 +1,13 @@
 import {
+  KEYBINDING_LEADER_STEP,
+  type KeybindingKey,
   KeybindingRule,
   KeybindingsConfigError,
   KeybindingShortcut,
   KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
   ResolvedKeybindingRule,
+  isKeybindingChordRule,
   ResolvedKeybindingsConfig,
   type ServerRemoveKeybindingInput,
   type ServerUpsertKeybindingInput,
@@ -64,7 +67,7 @@ export const ResolvedKeybindingFromConfig = KeybindingRule.pipe(
         ),
 
       encode: Effect.fn("keybindings.encode")(function* (resolved) {
-        const key = encodeShortcut(resolved.shortcut);
+        const key = encodeResolvedKey(resolved);
         if (!key) {
           return yield* Effect.fail(
             new SchemaIssue.InvalidValue({
@@ -86,9 +89,29 @@ export const ResolvedKeybindingFromConfig = KeybindingRule.pipe(
 
 // Settings sends replace/remove targets in its own normalized spelling, which can differ from a
 // hand-edited file ("cmd+k" vs "meta+k", "a&&b" vs "a && b"), so compare parsed forms.
+function normalizedKeyStep(step: string): string {
+  if (step.trim().toLowerCase() === KEYBINDING_LEADER_STEP) return KEYBINDING_LEADER_STEP;
+  const shortcut = parseKeybindingShortcut(step);
+  return (shortcut && encodeShortcut(shortcut)) ?? step;
+}
+
+function normalizedKey(key: KeybindingKey): string | ReadonlyArray<string> {
+  return typeof key === "string" ? normalizedKeyStep(key) : key.map(normalizedKeyStep);
+}
+
+function encodeResolvedKey(resolved: ResolvedKeybindingRule): KeybindingKey | null {
+  if (isKeybindingChordRule(resolved)) return encodeShortcut(resolved.shortcut);
+  const steps: string[] = [];
+  for (const step of resolved.sequence) {
+    const encoded = step === KEYBINDING_LEADER_STEP ? step : encodeShortcut(step);
+    if (!encoded) return null;
+    steps.push(encoded);
+  }
+  return steps;
+}
+
 function keybindingRuleIdentity(rule: KeybindingRule): string {
-  const shortcut = parseKeybindingShortcut(rule.key);
-  const key = (shortcut && encodeShortcut(shortcut)) ?? rule.key;
+  const key = normalizedKey(rule.key);
   if (rule.when === undefined) return JSON.stringify([rule.command, key, null]);
   const whenAst = parseKeybindingWhenExpression(rule.when);
   return JSON.stringify([rule.command, key, whenAst ? encodeWhenAst(whenAst) : rule.when]);
@@ -122,13 +145,22 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
 ];
 
 function keybindingShortcutContext(rule: KeybindingRule): string | null {
-  const parsed = parseKeybindingShortcut(rule.key);
-  if (!parsed) return null;
-  const encoded = encodeShortcut(parsed);
-  if (!encoded) return null;
-  if (rule.when === undefined) return `${encoded}\u0000`;
+  const steps = typeof rule.key === "string" ? [rule.key] : rule.key;
+  const encoded: string[] = [];
+  for (const step of steps) {
+    if (step.trim().toLowerCase() === KEYBINDING_LEADER_STEP) {
+      encoded.push(KEYBINDING_LEADER_STEP);
+      continue;
+    }
+    const parsed = parseKeybindingShortcut(step);
+    const chord = parsed && encodeShortcut(parsed);
+    if (!chord) return null;
+    encoded.push(chord);
+  }
+  const sequence = encoded.join(" ");
+  if (rule.when === undefined) return `${sequence}\u0000`;
   const whenAst = parseKeybindingWhenExpression(rule.when);
-  return `${encoded}\u0000${whenAst ? encodeWhenAst(whenAst) : rule.when}`;
+  return `${sequence}\u0000${whenAst ? encodeWhenAst(whenAst) : rule.when}`;
 }
 
 function hasSameShortcutContext(left: KeybindingRule, right: KeybindingRule): boolean {

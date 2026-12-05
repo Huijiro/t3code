@@ -57,6 +57,7 @@ import { SelectButton } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SnapShotSetupDialog } from "./SnapShotSetupDialog";
 import { useSnapShotShortcutRecorder } from "./useSnapShotShortcutRecorder";
+import { chordKeybindings } from "~/keybindings";
 import {
   captureSetupAccessReady,
   captureSetupInitialStep,
@@ -147,7 +148,7 @@ export function SnapShotSettings() {
   const shortcutChanged = !managedShortcut && !sameSnapShotShortcut(candidate, savedShortcut);
   const displayShortcut = shortcutChanged ? candidate : (state?.shortcut ?? savedShortcut);
   const candidateConflict = shortcutChanged
-    ? snapShotKeybindingConflict(candidate, keybindings)
+    ? snapShotKeybindingConflict(candidate, chordKeybindings(keybindings))
     : null;
   const canSaveShortcut =
     shortcutChanged && candidateConflict === null && shortcutCheck.availability?.available === true;
@@ -217,7 +218,7 @@ export function SnapShotSettings() {
   const checkShortcut = async (shortcut: SnapShotShortcut) => {
     const checkId = ++shortcutCheckIdRef.current;
     setCandidate(shortcut);
-    const conflict = snapShotKeybindingConflict(shortcut, keybindings);
+    const conflict = snapShotKeybindingConflict(shortcut, chordKeybindings(keybindings));
     if (conflict || !bridge) return;
     setShortcutCheck({ status: "checking", availability: null, shortcut, savedShortcut });
     try {

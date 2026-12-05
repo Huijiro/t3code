@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 
-import { ResolvedKeybindingsConfig } from "./keybindings.ts";
+import { ResolvedKeybindingChordRule, ResolvedKeybindingsConfig } from "./keybindings.ts";
 
 const decode = <S extends Schema.Top>(
   schema: S,
@@ -13,6 +13,8 @@ const decode = <S extends Schema.Top>(
     Schema.SchemaError,
     never
   >;
+
+const isChordRule = Schema.is(ResolvedKeybindingChordRule);
 
 const shortcut = {
   key: "p",
@@ -33,6 +35,27 @@ it.effect("drops resolved rules with commands this build does not know", () =>
     assert.deepEqual(
       parsed.map((rule) => rule.command),
       ["terminal.toggle", "filePicker.toggle"],
+    );
+  }),
+);
+
+it.effect("decodes sequence rules, which clients that only know chords drop", () =>
+  Effect.gen(function* () {
+    const rules = [
+      { command: "leader", shortcut: { ...shortcut, key: " ", modKey: false, ctrlKey: true } },
+      { command: "filePicker.toggle", sequence: ["leader", { ...shortcut, modKey: false }] },
+      { command: "terminal.toggle", shortcut },
+    ];
+    const parsed = yield* decode(ResolvedKeybindingsConfig, rules);
+    assert.deepEqual(
+      parsed.map((rule) => ("sequence" in rule ? rule.sequence.length : rule.command)),
+      ["leader", 2, "terminal.toggle"],
+    );
+    // A client from before sequences decodes rules as chords only, so it skips the sequence.
+    const legacy = rules.filter(isChordRule);
+    assert.deepEqual(
+      legacy.map((rule) => rule.command),
+      ["leader", "terminal.toggle"],
     );
   }),
 );

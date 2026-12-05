@@ -6,6 +6,9 @@ const MAX_KEYBINDING_WHEN_LENGTH = 256;
 export const MAX_WHEN_EXPRESSION_DEPTH = 64;
 export const MAX_SCRIPT_ID_LENGTH = 24;
 export const MAX_KEYBINDINGS_COUNT = 256;
+const MAX_KEYBINDING_SEQUENCE_LENGTH = 4;
+/** A sequence step that stands for whichever chord the `leader` command is bound to. */
+export const KEYBINDING_LEADER_STEP = "leader";
 
 export const THREAD_JUMP_KEYBINDING_COMMANDS = [
   "thread.jump.1",
@@ -56,6 +59,7 @@ const MODEL_PICKER_KEYBINDING_COMMANDS = [
 ] as const;
 
 export const STATIC_KEYBINDING_COMMANDS = [
+  "leader",
   "workspace.focusNext",
   "workspace.focusPrevious",
   "sidebar.toggle",
@@ -145,8 +149,18 @@ export const KeybindingWhen = TrimmedString.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(MAX_KEYBINDING_WHEN_LENGTH),
 );
+/** One chord as a string, or a sequence of at least two steps; a step may be `"leader"`. */
+export const KeybindingKey = Schema.Union([
+  KeybindingValue,
+  Schema.Array(KeybindingValue).check(
+    Schema.isMinLength(2),
+    Schema.isMaxLength(MAX_KEYBINDING_SEQUENCE_LENGTH),
+  ),
+]);
+export type KeybindingKey = typeof KeybindingKey.Type;
+
 export const KeybindingRule = Schema.Struct({
-  key: KeybindingValue,
+  key: KeybindingKey,
   command: KeybindingCommand,
   when: Schema.optional(KeybindingWhen),
 });
@@ -208,12 +222,41 @@ export type KeybindingWhenNode =
   | { type: "and"; left: KeybindingWhenNode; right: KeybindingWhenNode }
   | { type: "or"; left: KeybindingWhenNode; right: KeybindingWhenNode };
 
-export const ResolvedKeybindingRule = Schema.Struct({
+export const ResolvedKeybindingChordRule = Schema.Struct({
   command: KeybindingCommand,
   shortcut: KeybindingShortcut,
   whenAst: Schema.optional(KeybindingWhenNode),
 }).annotate({ parseOptions: { onExcessProperty: "ignore" } });
+export type ResolvedKeybindingChordRule = typeof ResolvedKeybindingChordRule.Type;
+
+export const KeybindingSequenceStep = Schema.Union([
+  KeybindingShortcut,
+  Schema.Literal(KEYBINDING_LEADER_STEP),
+]);
+export type KeybindingSequenceStep = typeof KeybindingSequenceStep.Type;
+
+/** No `shortcut`, so clients that predate sequences drop the rule instead of firing on its first key. */
+export const ResolvedKeybindingSequenceRule = Schema.Struct({
+  command: KeybindingCommand,
+  sequence: Schema.Array(KeybindingSequenceStep).check(
+    Schema.isMinLength(2),
+    Schema.isMaxLength(MAX_KEYBINDING_SEQUENCE_LENGTH),
+  ),
+  whenAst: Schema.optional(KeybindingWhenNode),
+}).annotate({ parseOptions: { onExcessProperty: "ignore" } });
+export type ResolvedKeybindingSequenceRule = typeof ResolvedKeybindingSequenceRule.Type;
+
+export const ResolvedKeybindingRule = Schema.Union([
+  ResolvedKeybindingChordRule,
+  ResolvedKeybindingSequenceRule,
+]);
 export type ResolvedKeybindingRule = typeof ResolvedKeybindingRule.Type;
+
+export function isKeybindingChordRule(
+  rule: ResolvedKeybindingRule,
+): rule is ResolvedKeybindingChordRule {
+  return "shortcut" in rule;
+}
 
 /** Drops undecodable rules without failing the connection. */
 export const ResolvedKeybindingsConfig = ForwardCompatibleArray(ResolvedKeybindingRule).check(

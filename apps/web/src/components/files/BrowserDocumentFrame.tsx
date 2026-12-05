@@ -45,7 +45,7 @@ import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
-import { shortcutConflictKey } from "~/keybindings";
+import { chordKeybindings, shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { readLocalApi } from "~/localApi";
@@ -347,11 +347,14 @@ export function HtmlRenderDocument(props: {
     shiftKey: shortcut.shiftKey,
     altKey: shortcut.altKey,
   });
-  const blocked = [...keybindings, ...(environmentKeybindings ?? [])]
+  const blocked = [
+    ...chordKeybindings(keybindings),
+    ...chordKeybindings(environmentKeybindings ?? []),
+  ]
     .filter((binding) => !HTML_RENDER_SHORTCUT_COMMANDS.has(binding.command))
     .map((binding) => resolve(binding.shortcut));
   const shortcutsByKey = new Map<string, HtmlRenderShortcut>();
-  for (const { command, shortcut } of keybindings) {
+  for (const { command, shortcut } of chordKeybindings(keybindings)) {
     if (
       HTML_RENDER_SHORTCUT_COMMANDS.has(command) &&
       (shortcut.metaKey || shortcut.ctrlKey || shortcut.modKey)

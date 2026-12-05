@@ -76,6 +76,25 @@ Combine with `!`, `&&`, `||`, and parentheses:
 
 > Tip: `mod+1`–`mod+9` default to `isDesktop` so they don't hijack browser tabs. Remove that condition in Settings if you want thread jumps on web.
 
+### Key sequences and the leader key
+
+A `key` can also be a list of 2 to 4 steps, pressed one after another. Bind the `leader` command to a single chord, then use `"leader"` as a step:
+
+```json
+[
+  { "key": "ctrl+space", "command": "leader", "when": "!terminalFocus" },
+  { "key": ["leader", "f"], "command": "filePicker.toggle" },
+  { "key": ["ctrl+x", "n"], "command": "chat.new" }
+]
+```
+
+- No leader or sequence is bound by default. Sequences that use `"leader"` do nothing until a `leader` rule matches.
+- While a sequence waits, a hint at the bottom of the window shows the keys pressed so far. Every key goes to the sequence: a key that doesn't continue it cancels it and is otherwise ignored. Escape, switching focus, or waiting too long also cancel.
+- The wait is 1 second by default. Set `keybindingSequenceTimeoutMs` (300 to 5000) in the server's `settings.json` to change it for every client of that server.
+- A chord that starts a sequence no longer triggers its own single-key binding where that sequence applies, and a sequence that is the start of a longer one never fires.
+- Sequences don't start while the terminal is focused.
+- Settings shows and edits single chords only for now; add sequences in the file.
+
 ## Precedence
 
 The last matching rule in `keybindings.json` wins, even across different commands. Place more specific rules after general ones.

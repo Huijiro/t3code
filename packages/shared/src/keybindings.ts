@@ -1,11 +1,14 @@
 import {
   canonicalJsonDigest,
+  isKeybindingChordRule,
+  KEYBINDING_LEADER_STEP,
   type KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
   MAX_WHEN_EXPRESSION_DEPTH,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  type ResolvedKeybindingChordRule,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -59,7 +62,8 @@ type WhenToken =
   | { type: "lparen" }
   | { type: "rparen" };
 
-export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+/** Every default is a single chord; nothing ships as a sequence or a leader. */
+export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule & { readonly key: string }> = [
   { key: "mod+b", command: "sidebar.toggle" },
   { key: "f6", command: "workspace.focusNext" },
   { key: "shift+f6", command: "workspace.focusPrevious" },
@@ -376,24 +380,36 @@ export function parseKeybindingWhenExpression(expression: string): KeybindingWhe
   return ast;
 }
 
-export function compileResolvedKeybindingRule(rule: KeybindingRule): ResolvedKeybindingRule | null {
-  const shortcut = parseKeybindingShortcut(rule.key);
-  if (!shortcut) return null;
+function parseKeybindingSequence(
+  key: ReadonlyArray<string>,
+): Array<KeybindingShortcut | typeof KEYBINDING_LEADER_STEP> | null {
+  const steps: Array<KeybindingShortcut | typeof KEYBINDING_LEADER_STEP> = [];
+  for (const step of key) {
+    if (step.trim().toLowerCase() === KEYBINDING_LEADER_STEP) {
+      steps.push(KEYBINDING_LEADER_STEP);
+      continue;
+    }
+    const shortcut = parseKeybindingShortcut(step);
+    if (!shortcut) return null;
+    steps.push(shortcut);
+  }
+  return steps;
+}
 
-  if (rule.when !== undefined) {
-    const whenAst = parseKeybindingWhenExpression(rule.when);
-    if (!whenAst) return null;
-    return {
-      command: rule.command,
-      shortcut,
-      whenAst,
-    };
+export function compileResolvedKeybindingRule(rule: KeybindingRule): ResolvedKeybindingRule | null {
+  const whenAst = rule.when === undefined ? undefined : parseKeybindingWhenExpression(rule.when);
+  if (whenAst === null) return null;
+  const when = whenAst === undefined ? {} : { whenAst };
+
+  if (typeof rule.key !== "string") {
+    // The leader is the chord that starts sequences, so it cannot be a sequence itself.
+    if (rule.command === "leader") return null;
+    const sequence = parseKeybindingSequence(rule.key);
+    return sequence ? { command: rule.command, sequence, ...when } : null;
   }
 
-  return {
-    command: rule.command,
-    shortcut,
-  };
+  const shortcut = parseKeybindingShortcut(rule.key);
+  return shortcut ? { command: rule.command, shortcut, ...when } : null;
 }
 
 export function compileResolvedKeybindingsConfig(
@@ -418,7 +434,7 @@ export const KEYBINDINGS_DEFAULTS_DIGEST = canonicalJsonDigest({
 });
 
 export function resolveShortcutForComposerModifier(
-  binding: ResolvedKeybindingRule,
+  binding: ResolvedKeybindingChordRule,
   composerRequiresModifier: boolean,
 ): KeybindingShortcut {
   const { shortcut } = binding;
@@ -466,19 +482,34 @@ function sameWhenAst(
   }
 }
 
+function sameShortcut(left: KeybindingShortcut, right: KeybindingShortcut): boolean {
+  return (
+    left.key === right.key &&
+    left.metaKey === right.metaKey &&
+    left.ctrlKey === right.ctrlKey &&
+    left.shiftKey === right.shiftKey &&
+    left.altKey === right.altKey &&
+    left.modKey === right.modKey
+  );
+}
+
 function sameResolvedKeybindingRule(
   left: ResolvedKeybindingRule,
   right: ResolvedKeybindingRule,
 ): boolean {
+  if (left.command !== right.command || !sameWhenAst(left.whenAst, right.whenAst)) return false;
+  if (isKeybindingChordRule(left)) {
+    return isKeybindingChordRule(right) && sameShortcut(left.shortcut, right.shortcut);
+  }
   return (
-    left.command === right.command &&
-    left.shortcut.key === right.shortcut.key &&
-    left.shortcut.metaKey === right.shortcut.metaKey &&
-    left.shortcut.ctrlKey === right.shortcut.ctrlKey &&
-    left.shortcut.shiftKey === right.shortcut.shiftKey &&
-    left.shortcut.altKey === right.shortcut.altKey &&
-    left.shortcut.modKey === right.shortcut.modKey &&
-    sameWhenAst(left.whenAst, right.whenAst)
+    !isKeybindingChordRule(right) &&
+    left.sequence.length === right.sequence.length &&
+    left.sequence.every((step, index) => {
+      const other = right.sequence[index]!;
+      return typeof step === "string" || typeof other === "string"
+        ? step === other
+        : sameShortcut(step, other);
+    })
   );
 }
 
@@ -522,10 +553,13 @@ function groupByShortcutModifiers(
 ): Map<string, Array<ResolvedKeybindingRule>> {
   const grouped = new Map<string, Array<ResolvedKeybindingRule>>();
   for (const binding of bindings) {
-    const modifiers = shortcutModifierKey(
-      resolveShortcutForComposerModifier(binding, composerRequiresModifier),
-      isMac,
-    );
+    // Sequences keep their own relative order: the last matching one wins.
+    const modifiers = isKeybindingChordRule(binding)
+      ? shortcutModifierKey(
+          resolveShortcutForComposerModifier(binding, composerRequiresModifier),
+          isMac,
+        )
+      : "sequence";
     const entries = grouped.get(modifiers);
     if (entries) {
       entries.push(binding);
@@ -623,4 +657,36 @@ export function extractKeybindingOverrides(
     return overrides;
   }
   return resolved;
+}
+
+export interface KeySequenceCandidate<Command extends string = string> {
+  readonly command: Command;
+  /** Chords to press, with `"leader"` already replaced by the active leader chord. */
+  readonly steps: ReadonlyArray<KeybindingShortcut>;
+}
+
+export type KeySequenceOutcome<Candidate extends KeySequenceCandidate> =
+  | { readonly kind: "ignored" }
+  | { readonly kind: "armed"; readonly candidates: ReadonlyArray<Candidate> }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "completed"; readonly candidate: Candidate };
+
+/**
+ * One keypress through the sequence machine. `pressed` is how many steps were already matched;
+ * `candidates` are the sequences still possible, in rule order. A sequence that is the start of a
+ * longer one waits for the longer one, so it is unreachable; the last matching rule wins.
+ */
+export function advanceKeySequence<Candidate extends KeySequenceCandidate>(
+  candidates: ReadonlyArray<Candidate>,
+  pressed: number,
+  matches: (shortcut: KeybindingShortcut) => boolean,
+): KeySequenceOutcome<Candidate> {
+  const next = candidates.filter((candidate) => {
+    const step = candidate.steps[pressed];
+    return step !== undefined && matches(step);
+  });
+  if (next.length === 0) return pressed === 0 ? { kind: "ignored" } : { kind: "cancelled" };
+  const longer = next.filter((candidate) => candidate.steps.length > pressed + 1);
+  if (longer.length > 0) return { kind: "armed", candidates: longer };
+  return { kind: "completed", candidate: next[next.length - 1]! };
 }

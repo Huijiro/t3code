@@ -1596,7 +1596,7 @@ export function KeybindingsSettingsPanel() {
     setSavingCommand(input.command);
     const payload: ServerUpsertKeybindingInput = {
       command: input.command,
-      key: input.key.trim(),
+      key: typeof input.key === "string" ? input.key.trim() : input.key,
       ...(input.when?.trim() ? { when: input.when.trim() } : {}),
       ...(input.replace ? { replace: input.replace } : {}),
     };

@@ -4,8 +4,9 @@ import {
   type KeybindingCommand,
   type KeybindingShortcut,
   type KeybindingWhenNode,
-  type ResolvedKeybindingRule,
+  type ResolvedKeybindingChordRule,
   type ResolvedKeybindingsConfig,
+  isKeybindingChordRule,
 } from "@t3tools/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -19,6 +20,7 @@ import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import {
+  chordKeybindings,
   formatShortcutLabel,
   shortcutConflictKey,
   shortcutForContext,
@@ -27,6 +29,9 @@ import {
 import { getKeyboardLayoutMap } from "../../keyboardLayout";
 import { isMacPlatform } from "../../lib/utils";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
+
+// Settings edits single chords; sequence rules are hand-written in keybindings.json for now.
+const DEFAULT_CHORD_KEYBINDINGS = DEFAULT_RESOLVED_KEYBINDINGS.filter(isKeybindingChordRule);
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
 const usageCommandOrder = new Map<KeybindingCommand, number>(
@@ -62,7 +67,7 @@ export interface KeybindingRow {
   readonly isUnassigned: boolean;
   readonly defaultKey: string | null;
   readonly defaultWhen: string;
-  readonly binding: ResolvedKeybindingRule;
+  readonly binding: ResolvedKeybindingChordRule;
   readonly conflicts: ReadonlyArray<string>;
   readonly previewLabels: ReadonlyArray<string>;
 }
@@ -82,7 +87,7 @@ const CORE_WHEN_VARIABLES = [
 ] as const;
 
 const DEFAULT_WHEN_VARIABLES = new Set<string>(CORE_WHEN_VARIABLES);
-for (const binding of DEFAULT_RESOLVED_KEYBINDINGS) {
+for (const binding of DEFAULT_CHORD_KEYBINDINGS) {
   collectWhenIdentifiersFromNode(binding.whenAst, DEFAULT_WHEN_VARIABLES);
 }
 
@@ -161,7 +166,7 @@ export const KEYBINDING_SOURCE_LABELS = {
   Project: msg({ context: "keybinding source badge" })`Project`,
 };
 
-function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
+function sourceForBinding(binding: ResolvedKeybindingChordRule): KeybindingSource {
   if (String(binding.command).startsWith("script.")) {
     const source: KeybindingSource = "Project";
     return source;
@@ -169,7 +174,7 @@ function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
 
   const bindingKey = shortcutToKeybindingInput(binding.shortcut);
   const bindingWhen = whenAstToExpression(binding.whenAst);
-  const isDefault = DEFAULT_RESOLVED_KEYBINDINGS.some(
+  const isDefault = DEFAULT_CHORD_KEYBINDINGS.some(
     (entry) =>
       entry.command === binding.command &&
       shortcutToKeybindingInput(entry.shortcut) === bindingKey &&
@@ -181,12 +186,12 @@ function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
 }
 
 function defaultBindingForBinding(
-  binding: ResolvedKeybindingRule,
-  keybindings: ResolvedKeybindingsConfig,
-): ResolvedKeybindingRule | undefined {
+  binding: ResolvedKeybindingChordRule,
+  keybindings: ReadonlyArray<ResolvedKeybindingChordRule>,
+): ResolvedKeybindingChordRule | undefined {
   const bindingKey = shortcutToKeybindingInput(binding.shortcut);
   const bindingWhen = whenAstToExpression(binding.whenAst);
-  const isBound = (entry: ResolvedKeybindingRule) =>
+  const isBound = (entry: ResolvedKeybindingChordRule) =>
     keybindings.some(
       (other) =>
         other.command === entry.command &&
@@ -195,19 +200,19 @@ function defaultBindingForBinding(
     );
   // An edited row does not record which default it replaced; a default the command still has,
   // or that is unassigned, cannot be it.
-  const findDefault = (matches: (entry: ResolvedKeybindingRule) => boolean) =>
-    DEFAULT_RESOLVED_KEYBINDINGS.find((entry) => matches(entry) && !isBound(entry)) ??
-    DEFAULT_RESOLVED_KEYBINDINGS.find(matches);
+  const findDefault = (matches: (entry: ResolvedKeybindingChordRule) => boolean) =>
+    DEFAULT_CHORD_KEYBINDINGS.find((entry) => matches(entry) && !isBound(entry)) ??
+    DEFAULT_CHORD_KEYBINDINGS.find(matches);
 
   return (
-    DEFAULT_RESOLVED_KEYBINDINGS.find(
+    DEFAULT_CHORD_KEYBINDINGS.find(
       (entry) =>
         entry.command === binding.command &&
         shortcutToKeybindingInput(entry.shortcut) === bindingKey &&
         whenAstToExpression(entry.whenAst) === bindingWhen,
     ) ??
     (bindingWhen === "false"
-      ? DEFAULT_RESOLVED_KEYBINDINGS.find(
+      ? DEFAULT_CHORD_KEYBINDINGS.find(
           (entry) =>
             entry.command === binding.command &&
             shortcutToKeybindingInput(entry.shortcut) === bindingKey,
@@ -317,11 +322,12 @@ export function groupKeybindingRows(
 }
 
 export function buildKeybindingRows(
-  keybindings: ResolvedKeybindingsConfig,
+  allKeybindings: ResolvedKeybindingsConfig,
   platform = navigator.platform,
   sendShortcut: ClientSettings["sendShortcut"] = "enter",
   resolve: MessageResolver = m,
 ): ReadonlyArray<KeybindingRow> {
+  const keybindings = chordKeybindings(allKeybindings);
   // Multiline sending can use either shortcut; settings have no active composer prompt.
   const modifierModes =
     sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];

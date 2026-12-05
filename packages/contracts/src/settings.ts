@@ -182,6 +182,16 @@ export const PanelAnimationDurationMs = Schema.Int.check(
 export type PanelAnimationDurationMs = typeof PanelAnimationDurationMs.Type;
 const DEFAULT_PANEL_ANIMATION_DURATION_MS: PanelAnimationDurationMs = 0;
 
+const MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS = 300;
+const MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS = 5000;
+export const KeybindingSequenceTimeoutMs = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS,
+    maximum: MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS,
+  }),
+);
+export type KeybindingSequenceTimeoutMs = typeof KeybindingSequenceTimeoutMs.Type;
+
 export const MIN_INTERFACE_FONT_SIZE = 12;
 export const MAX_INTERFACE_FONT_SIZE = 20;
 export const InterfaceFontSize = Schema.Int.check(
@@ -1481,6 +1491,10 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Holds an OS sleep inhibitor while any run is active; closing a laptop lid still sleeps it. */
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** How long a key sequence waits for its next key; every client of this server waits the same. */
+  keybindingSequenceTimeoutMs: KeybindingSequenceTimeoutMs.pipe(
+    Schema.withDecodingDefault(Effect.succeed(1000)),
+  ),
   /** New T3 Connect device keys wait for approval from someone already trusted here. */
   requireConnectDeviceApproval: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2232,6 +2246,7 @@ export const ServerSettingsPatch = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  keybindingSequenceTimeoutMs: Schema.optionalKey(KeybindingSequenceTimeoutMs),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),

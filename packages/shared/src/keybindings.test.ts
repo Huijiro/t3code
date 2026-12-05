@@ -1,6 +1,8 @@
 import {
   MAX_KEYBINDINGS_COUNT,
   canonicalJsonDigest,
+  isKeybindingChordRule,
+  type ResolvedKeybindingChordRule,
   type KeybindingRule,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
@@ -12,8 +14,11 @@ import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   compileResolvedKeybindingsConfig,
   extractKeybindingOverrides,
+  advanceKeySequence,
+  compileResolvedKeybindingRule,
   matchesKeybindingShortcut,
   mergeWithDefaultKeybindings,
+  parseKeybindingShortcut,
   resolveShortcutForComposerModifier,
 } from "./keybindings.ts";
 
@@ -72,6 +77,7 @@ describe("extractKeybindingOverrides", () => {
       isMac: boolean,
       composerRequiresModifier: boolean,
     ) => {
+      if (!isKeybindingChordRule(rule)) return "sequence";
       const shortcut = resolveShortcutForComposerModifier(rule, composerRequiresModifier);
       return `${shortcut.metaKey || (isMac && shortcut.modKey)}|${shortcut.ctrlKey || (!isMac && shortcut.modKey)}|${shortcut.shiftKey}|${shortcut.altKey}`;
     };
@@ -160,12 +166,14 @@ describe("extractKeybindingOverrides", () => {
     expect(roundTripped).toEqual(reorderedSteer);
     const modShiftSteerIndex = roundTripped.findIndex(
       (rule) =>
+        isKeybindingChordRule(rule) &&
         rule.command === "thread.steerQueuedMessage" &&
         rule.shortcut.modKey &&
         rule.shortcut.shiftKey,
     );
     const ctrlEnterSteerIndex = roundTripped.findIndex(
       (rule) =>
+        isKeybindingChordRule(rule) &&
         rule.command === "thread.steerQueuedMessage" &&
         rule.shortcut.ctrlKey &&
         !rule.shortcut.modKey &&
@@ -223,7 +231,8 @@ describe("extractKeybindingOverrides", () => {
     // `composer.sendAndNextThread` transforms `mod+enter` -> `mod+shift+enter` when
     // `composerRequiresModifier` is true and stays `mod+enter` when false.
     const defaultSendNext = DEFAULT_RESOLVED_KEYBINDINGS.find(
-      (rule) => rule.command === "composer.sendAndNextThread",
+      (rule): rule is ResolvedKeybindingChordRule =>
+        isKeybindingChordRule(rule) && rule.command === "composer.sendAndNextThread",
     )!;
     expect(resolveShortcutForComposerModifier(defaultSendNext, false)).toEqual(
       defaultSendNext.shortcut,
@@ -316,6 +325,7 @@ describe("extractKeybindingOverrides", () => {
     };
     expect(
       mergedNavigationBack
+        .filter(isKeybindingChordRule)
         .filter((rule) => matchesKeybindingShortcut(germanBracketEvent, rule.shortcut, "MacIntel"))
         .map((rule) => rule.command),
     ).toEqual(["script.build.run", "navigation.back"]);
@@ -341,6 +351,7 @@ describe("extractKeybindingOverrides", () => {
     };
     expect(
       mergedUsageDay
+        .filter(isKeybindingChordRule)
         .filter((rule) =>
           matchesKeybindingShortcut(shiftedDigitOneEvent, rule.shortcut, "MacIntel"),
         )
@@ -361,5 +372,69 @@ describe("extractKeybindingOverrides", () => {
     const compactSidebarOverride = extractKeybindingOverrides(standardSidebarOverride);
     expect(compactSidebarOverride.map((rule) => rule.command)).toEqual(["sidebar.toggle"]);
     expect(mergeWithDefaultKeybindings(compactSidebarOverride)).toEqual(standardSidebarOverride);
+  });
+});
+
+const chord = (value: string) => parseKeybindingShortcut(value)!;
+const pressing = (value: string) => {
+  const target = chord(value);
+  return (step: ReturnType<typeof chord>) => JSON.stringify(step) === JSON.stringify(target);
+};
+
+describe("advanceKeySequence", () => {
+  const candidates = [
+    { command: "chat.new", steps: [chord("ctrl+space"), chord("n")] },
+    { command: "filePicker.toggle", steps: [chord("ctrl+space"), chord("f")] },
+    { command: "projectSearch.toggle", steps: [chord("ctrl+space"), chord("g"), chord("g")] },
+  ];
+
+  it("ignores a key that starts no sequence", () => {
+    expect(advanceKeySequence(candidates, 0, pressing("ctrl+k"))).toEqual({ kind: "ignored" });
+  });
+
+  it("arms on a first step and completes on the last", () => {
+    const armed = advanceKeySequence(candidates, 0, pressing("ctrl+space"));
+    expect(armed.kind).toBe("armed");
+    if (armed.kind !== "armed") return;
+    expect(advanceKeySequence(armed.candidates, 1, pressing("f"))).toEqual({
+      kind: "completed",
+      candidate: candidates[1],
+    });
+  });
+
+  it("cancels on a key no armed sequence continues with", () => {
+    expect(advanceKeySequence(candidates, 1, pressing("x"))).toEqual({ kind: "cancelled" });
+  });
+
+  it("waits for the longer sequence when one is the start of another", () => {
+    const overlapping = [
+      { command: "chat.new", steps: [chord("ctrl+x"), chord("g")] },
+      { command: "projectSearch.toggle", steps: [chord("ctrl+x"), chord("g"), chord("g")] },
+    ];
+    const armed = advanceKeySequence(overlapping, 1, pressing("g"));
+    expect(armed).toEqual({ kind: "armed", candidates: [overlapping[1]] });
+  });
+
+  it("lets the last rule win between identical sequences", () => {
+    const duplicate = [
+      { command: "chat.new", steps: [chord("ctrl+x"), chord("n")] },
+      { command: "chat.newLocal", steps: [chord("ctrl+x"), chord("n")] },
+    ];
+    expect(advanceKeySequence(duplicate, 1, pressing("n"))).toEqual({
+      kind: "completed",
+      candidate: duplicate[1],
+    });
+  });
+});
+
+describe("compileResolvedKeybindingRule", () => {
+  it("compiles an array key into a sequence that keeps the leader step", () => {
+    expect(
+      compileResolvedKeybindingRule({ key: ["leader", "f"], command: "filePicker.toggle" }),
+    ).toEqual({ command: "filePicker.toggle", sequence: ["leader", chord("f")] });
+  });
+
+  it("rejects a sequence bound to the leader itself", () => {
+    expect(compileResolvedKeybindingRule({ key: ["ctrl+x", "l"], command: "leader" })).toBeNull();
   });
 });

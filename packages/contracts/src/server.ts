@@ -18,7 +18,7 @@ import {
 } from "./baseSchemas.ts";
 import {
   KeybindingCommand,
-  KeybindingValue,
+  KeybindingKey,
   KeybindingWhen,
   ResolvedKeybindingsConfig,
 } from "./keybindings.ts";
@@ -1203,13 +1203,13 @@ export function resolveEnvironmentMachineKind(
 }
 
 const ServerUpsertKeybindingReplaceTarget = Schema.Struct({
-  key: KeybindingValue,
+  key: KeybindingKey,
   command: KeybindingCommand,
   when: Schema.optional(KeybindingWhen),
 });
 
 export const ServerUpsertKeybindingInput = Schema.Struct({
-  key: KeybindingValue,
+  key: KeybindingKey,
   command: KeybindingCommand,
   when: Schema.optional(KeybindingWhen),
   replace: Schema.optional(ServerUpsertKeybindingReplaceTarget),

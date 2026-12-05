@@ -1,12 +1,23 @@
-import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type {
+  KeybindingCommand,
+  KeybindingSequenceStep,
+  ResolvedKeybindingsConfig,
+} from "@t3tools/contracts";
+import { advanceKeySequence } from "@t3tools/shared/keybindings";
 
-import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
+import {
+  activeKeySequences,
+  type ActiveKeySequence,
+  keyDownMatchesShortcut,
+  resolveShortcutCommand,
+  type ShortcutMatchContext,
+} from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, primaryServerSettingsAtom } from "../state/server";
 
 /** Return `false` to let the next scope handle the event. */
 export type CommandHandler = (event: KeyboardEvent) => boolean | void;
@@ -149,8 +160,119 @@ function runScopes(scopes: readonly CommandScope[], event: KeyboardEvent, view: 
   return false;
 }
 
+/** Runs a command a key sequence completed, through the scopes that handle it. */
+function dispatchSequenceCommand(
+  command: KeybindingCommand,
+  event: KeyboardEvent,
+  view: Window,
+): boolean {
+  for (const scopes of [captureScopes, globalScopes]) {
+    for (let index = scopes.length - 1; index >= 0; index -= 1) {
+      const scope = scopes[index];
+      if (!scope || !hears(scope, view)) continue;
+      if (scope.options.when && !scope.options.when(event)) continue;
+      const handler =
+        typeof scope.commands === "function"
+          ? scope.commands(command, event)
+          : scope.commands[command];
+      if (handler === undefined) continue;
+      if (blockConfirmationShortcut(event)) return true;
+      if (handler(event) !== false) return true;
+    }
+  }
+  return false;
+}
+
+export interface KeySequenceProgress {
+  readonly steps: ReadonlyArray<KeybindingSequenceStep>;
+}
+
+interface ArmedKeySequence {
+  readonly candidates: ReadonlyArray<ActiveKeySequence>;
+  readonly pressed: number;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+let armedSequence: ArmedKeySequence | null = null;
+let sequenceProgress: KeySequenceProgress | null = null;
+const sequenceListeners = new Set<() => void>();
+
+function publishSequenceProgress(progress: KeySequenceProgress | null) {
+  sequenceProgress = progress;
+  for (const listener of sequenceListeners) listener();
+}
+
+export function subscribeKeySequenceProgress(listener: () => void): () => void {
+  sequenceListeners.add(listener);
+  return () => sequenceListeners.delete(listener);
+}
+
+export function readKeySequenceProgress(): KeySequenceProgress | null {
+  return sequenceProgress;
+}
+
+function cancelKeySequence() {
+  if (!armedSequence) return;
+  clearTimeout(armedSequence.timer);
+  armedSequence = null;
+  publishSequenceProgress(null);
+}
+
+function armKeySequence(candidates: ReadonlyArray<ActiveKeySequence>, pressed: number) {
+  if (armedSequence) clearTimeout(armedSequence.timer);
+  const timeout = appAtomRegistry.get(primaryServerSettingsAtom).keybindingSequenceTimeoutMs;
+  armedSequence = { candidates, pressed, timer: setTimeout(cancelKeySequence, timeout) };
+  publishSequenceProgress({ steps: candidates[0]!.sequence.slice(0, pressed) });
+}
+
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Fn"]);
+
+function consumeKeyDown(event: KeyboardEvent) {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+/**
+ * The sequence machine sees every keydown first. Armed, it consumes them all, so a follow key
+ * never reaches the composer or another listener; Escape and unbound keys cancel.
+ */
+function handleKeySequence(event: KeyboardEvent, view: Window): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (armedSequence) {
+    if (MODIFIER_KEYS.has(event.key)) return false;
+    consumeKeyDown(event);
+    if (event.repeat) return true;
+    if (event.key === "Escape") {
+      cancelKeySequence();
+      return true;
+    }
+    const { candidates, pressed } = armedSequence;
+    const outcome = advanceKeySequence(candidates, pressed, (shortcut) =>
+      keyDownMatchesShortcut(event, shortcut),
+    );
+    if (outcome.kind === "armed") armKeySequence(outcome.candidates, pressed + 1);
+    else cancelKeySequence();
+    if (outcome.kind === "completed")
+      dispatchSequenceCommand(outcome.candidate.command, event, view);
+    return true;
+  }
+  // Sequences stay out of the shell, whatever a rule's `when` says.
+  if (event.repeat || isTerminalFocused()) return false;
+  const keybindings = appAtomRegistry.get(primaryServerKeybindingsAtom);
+  const candidates = activeKeySequences(keybindings, { context: readFocusContext(event) });
+  if (candidates.length === 0) return false;
+  const outcome = advanceKeySequence(candidates, 0, (shortcut) =>
+    keyDownMatchesShortcut(event, shortcut),
+  );
+  if (outcome.kind !== "armed") return false;
+  consumeKeyDown(event);
+  armKeySequence(outcome.candidates, 1);
+  return true;
+}
+
 function dispatchCaptureKeyDown(event: KeyboardEvent, view: Window): void {
   if (isInsideKeybindingCapture(event.target)) return;
+  if (handleKeySequence(event, view)) return;
   runScopes(captureScopes, event, view);
 }
 
@@ -169,6 +291,9 @@ function ensureKeydownListener(view: Window | undefined) {
   keydownWindows.add(target);
   target.addEventListener("keydown", (event) => dispatchCaptureKeyDown(event, target), true);
   target.addEventListener("keydown", (event) => dispatchKeyDown(event, target));
+  // A sequence belongs to the place it started; moving focus or leaving the window ends it.
+  target.addEventListener("focusin", cancelKeySequence, true);
+  target.addEventListener("blur", cancelKeySequence);
 }
 
 function pushScope(list: CommandScope[], scope: CommandScope): () => void {
