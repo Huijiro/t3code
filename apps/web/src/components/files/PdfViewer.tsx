@@ -18,7 +18,7 @@ import { ChevronDownIcon, ChevronUpIcon, MinusIcon, PlusIcon, XIcon } from "luci
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import { cn } from "~/lib/utils";
-import { resolveShortcutCommand } from "~/keybindings";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { observeResize } from "~/lib/observeResize";
 import {
@@ -559,36 +559,40 @@ export default function PdfViewer(props: {
     setMatch(next);
     showPage(matches[next]!);
   };
+  const container = useRef<HTMLDivElement>(null);
+  const openFind = useEffectEvent((event: KeyboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (findOpen) {
+      find.current?.focus({ preventScroll: true });
+      find.current?.select();
+    } else {
+      setFindOpen(true);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers find-in-PDF with the dispatcher while the document is readable
+  useEffect(() => {
+    if (!ready) return;
+    return registerCommands(
+      { "preview.find": (event) => openFind(event) },
+      {
+        when: (event) =>
+          event.target instanceof Node && container.current?.contains(event.target) === true,
+        keybindings: () => keybindings,
+        context: () => ({ previewFocus: true, previewOpen: true, rightPanelOpen: true }),
+      },
+    );
+  }, [keybindings, ready]);
   return (
     <div
+      ref={container}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onKeyDown={(event) => {
-        if (
-          !ready ||
-          event.defaultPrevented ||
-          event.nativeEvent.isComposing ||
-          event.keyCode === 229
-        )
-          return;
-        if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
-        if (findOpen && event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          closeFind();
-          return;
-        }
-        const command = resolveShortcutCommand(event, keybindings, {
-          context: { previewFocus: true, previewOpen: true, rightPanelOpen: true },
-        });
-        if (command !== "preview.find") return;
+        if (!ready || !findOpen || event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         event.stopPropagation();
-        if (findOpen) {
-          find.current?.focus({ preventScroll: true });
-          find.current?.select();
-        } else {
-          setFindOpen(true);
-        }
+        closeFind();
       }}
     >
       {ready ? (

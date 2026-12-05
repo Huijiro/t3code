@@ -1,16 +1,24 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { PinIcon, PinOffIcon } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+} from "react";
 
 import { resolveShortcutCommand } from "../keybindings";
+import { registerCommands } from "../shortcuts/dispatcher";
+import { primaryServerKeybindingsAtom } from "../state/server";
 
 import { cn } from "~/lib/utils";
 import { Button } from "./ui/button";
 
-/** The thread pin shortcut, which pins the highlighted row in a project list. */
+/** The thread pin shortcut, for lists that pin their highlighted row from their own keydown. */
 export function isProjectPinShortcut(
-  event: KeyboardEvent,
+  event: ReactKeyboardEvent,
   keybindings: ResolvedKeybindingsConfig,
 ): boolean {
   return (
@@ -18,6 +26,33 @@ export function isProjectPinShortcut(
       platform: navigator.platform,
       context: { modelPickerOpen: false, editableFocus: true },
     }) === "thread.pin"
+  );
+}
+
+/**
+ * The thread pin shortcut pins the highlighted row of a project search while that search has
+ * focus. `pinHighlighted` returns false when no pinnable project is highlighted.
+ */
+export function useProjectSearchPinShortcut(
+  searchRef: RefObject<HTMLElement | null>,
+  pinHighlighted: (event: KeyboardEvent) => boolean | void,
+) {
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const pin = useEffectEvent(pinHighlighted);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the pin command scope for this project search
+  useEffect(
+    () =>
+      registerCommands(
+        { "thread.pin": (event) => pin(event) },
+        {
+          capture: true,
+          when: (event) =>
+            event.target instanceof Node && searchRef.current?.contains(event.target) === true,
+          keybindings: () => keybindings,
+          context: () => ({ modelPickerOpen: false, editableFocus: true }),
+        },
+      ),
+    [keybindings, searchRef],
   );
 }
 

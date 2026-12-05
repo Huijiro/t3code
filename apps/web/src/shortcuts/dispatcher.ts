@@ -13,6 +13,12 @@ export type CommandHandler = (event: KeyboardEvent) => boolean | void;
 
 export type CommandHandlers = Partial<Record<KeybindingCommand, CommandHandler>>;
 
+/** For scopes whose commands are open-ended, such as project scripts, or depend on the target. */
+export type CommandHandlerLookup = (
+  command: KeybindingCommand,
+  event: KeyboardEvent,
+) => CommandHandler | undefined;
+
 export interface CommandScopeOptions {
   /**
    * The window whose keys the scope hears, this page's by default. A thread pop-out's chat is
@@ -22,7 +28,7 @@ export interface CommandScopeOptions {
   /** Read at event time; a scope whose guard fails is skipped. */
   readonly when?: (event: KeyboardEvent) => boolean;
   /** When-clause context the dispatcher cannot know (terminalOpen, previewOpen), read at event time. */
-  readonly context?: () => Partial<ShortcutMatchContext>;
+  readonly context?: (event: KeyboardEvent) => Partial<ShortcutMatchContext>;
   readonly keybindings?: () => ResolvedKeybindingsConfig;
   /** For shortcuts that are not keybinding commands (Escape, "/"); runs before command lookup. */
   readonly onKeyDown?: CommandHandler;
@@ -40,7 +46,7 @@ export interface CommandScopeOptions {
 }
 
 interface CommandScope {
-  readonly commands: CommandHandlers;
+  readonly commands: CommandHandlers | CommandHandlerLookup;
   readonly options: CommandScopeOptions;
 }
 
@@ -58,7 +64,7 @@ function readFocusContext(event: KeyboardEvent): Partial<ShortcutMatchContext> {
   };
 }
 
-export function blockConfirmationShortcut(event: KeyboardEvent): boolean {
+function blockConfirmationShortcut(event: KeyboardEvent): boolean {
   const { target } = event;
   if (!(target instanceof Element) || !target.closest('[role="alertdialog"]')) return false;
   const activatesButton =
@@ -73,18 +79,39 @@ export function isInsideKeybindingCapture(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-keybinding-capture]") !== null;
 }
 
-function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return undefined;
-  const { commands, options } = scope;
-  const command = resolveShortcutCommand(
+type KeyDownLookupOptions = Pick<CommandScopeOptions, "context" | "keybindings"> & {
+  /** The commands the caller handles; when no binding for the key is one, context is never read. */
+  readonly matchCommand?: (command: KeybindingCommand) => boolean;
+};
+
+/**
+ * The command a keydown resolves to under the dispatcher's focus context. For owners that
+ * must decide before or instead of a scope handler, such as releasing a claimed key.
+ */
+export function commandForKeyDown(
+  event: KeyboardEvent,
+  options: KeyDownLookupOptions = {},
+): KeybindingCommand | null {
+  if (event.isComposing || event.keyCode === 229) return null;
+  return resolveShortcutCommand(
     event,
     options.keybindings?.() ?? appAtomRegistry.get(primaryServerKeybindingsAtom),
     {
-      matchCommand: (candidate) => commands[candidate] !== undefined,
-      readContext: () => ({ ...readFocusContext(event), ...options.context?.() }),
+      ...(options.matchCommand ? { matchCommand: options.matchCommand } : {}),
+      readContext: () => ({ ...readFocusContext(event), ...options.context?.(event) }),
     },
   );
-  return command === null ? undefined : commands[command];
+}
+
+function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
+  const { commands } = scope;
+  const handlerFor = (command: KeybindingCommand) =>
+    typeof commands === "function" ? commands(command, event) : commands[command];
+  const command = commandForKeyDown(event, {
+    ...scope.options,
+    matchCommand: (candidate) => handlerFor(candidate) !== undefined,
+  });
+  return command === null ? undefined : handlerFor(command);
 }
 
 function runScope(scope: CommandScope, event: KeyboardEvent): boolean {
@@ -155,7 +182,7 @@ function pushScope(list: CommandScope[], scope: CommandScope): () => void {
 
 /** App-global commands, registered once at module level or bootstrap. */
 export function registerCommands(
-  commands: CommandHandlers,
+  commands: CommandHandlers | CommandHandlerLookup,
   options: CommandScopeOptions = {},
 ): () => void {
   const scopes = options.observe ? observerScopes : options.capture ? captureScopes : globalScopes;

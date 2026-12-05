@@ -12,12 +12,11 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import {
+  chatKeybindings,
   formatShortcutLabel,
   isRichTextBoldShortcut,
-  isSidebarToggleShortcut,
   isTerminalNewShortcut,
   isTerminalSplitShortcut,
-  resolveChatShortcutCommand,
   resolveShortcutCommand,
   shouldShowThreadJumpHintsForModifiers,
   shortcutLabelForCommand,
@@ -415,19 +414,19 @@ describe("cross-command precedence", () => {
   });
 });
 
-describe("resolveChatShortcutCommand", () => {
+describe("chatKeybindings", () => {
   it("runs the active environment's script shortcut instead of the primary environment's", () => {
     const primary = compile([{ shortcut: modShortcut("r"), command: "script.setup.run" }]);
     const active = compile([{ shortcut: modShortcut("t"), command: "script.setup.run" }]);
 
     assert.strictEqual(
-      resolveChatShortcutCommand(event({ key: "t", ctrlKey: true }), primary, active, {
+      resolveShortcutCommand(event({ key: "t", ctrlKey: true }), chatKeybindings(primary, active), {
         platform: "Linux",
       }),
       "script.setup.run",
     );
     assert.isNull(
-      resolveChatShortcutCommand(event({ key: "r", ctrlKey: true }), primary, active, {
+      resolveShortcutCommand(event({ key: "r", ctrlKey: true }), chatKeybindings(primary, active), {
         platform: "Linux",
       }),
     );
@@ -438,7 +437,7 @@ describe("resolveChatShortcutCommand", () => {
     const active = compile([{ shortcut: modShortcut("k"), command: "script.setup.run" }]);
 
     assert.strictEqual(
-      resolveChatShortcutCommand(event({ key: "k", ctrlKey: true }), primary, active, {
+      resolveShortcutCommand(event({ key: "k", ctrlKey: true }), chatKeybindings(primary, active), {
         platform: "Linux",
         matchCommand: (command) => command === "script.setup.run",
       }),
@@ -451,13 +450,13 @@ describe("resolveChatShortcutCommand", () => {
     const active = compile([{ shortcut: modShortcut("t"), command: "terminal.toggle" }]);
 
     assert.strictEqual(
-      resolveChatShortcutCommand(event({ key: "j", ctrlKey: true }), primary, active, {
+      resolveShortcutCommand(event({ key: "j", ctrlKey: true }), chatKeybindings(primary, active), {
         platform: "Linux",
       }),
       "terminal.toggle",
     );
     assert.isNull(
-      resolveChatShortcutCommand(event({ key: "t", ctrlKey: true }), primary, active, {
+      resolveShortcutCommand(event({ key: "t", ctrlKey: true }), chatKeybindings(primary, active), {
         platform: "Linux",
       }),
     );
@@ -531,33 +530,6 @@ describe("isRichTextBoldShortcut", () => {
     const modB = event({ key: "b", metaKey: true });
     assert.isFalse(isRichTextBoldShortcut(modB, { isCollapsed: true }));
     assert.isFalse(isRichTextBoldShortcut(modB, null));
-  });
-});
-
-describe("isSidebarToggleShortcut", () => {
-  it("leaves Ctrl+B to a focused terminal, where it is the tmux prefix", () => {
-    const ctrlB = event({ key: "b", ctrlKey: true });
-    assert.isFalse(
-      isSidebarToggleShortcut(ctrlB, DEFAULT_BINDINGS, {
-        platform: "Linux",
-        context: { terminalFocus: true },
-      }),
-    );
-    assert.isTrue(
-      isSidebarToggleShortcut(ctrlB, DEFAULT_BINDINGS, {
-        platform: "Linux",
-        context: { terminalFocus: false },
-      }),
-    );
-  });
-
-  it("keeps Cmd+B toggling the sidebar from a focused terminal on macOS", () => {
-    assert.isTrue(
-      isSidebarToggleShortcut(event({ key: "b", metaKey: true }), DEFAULT_BINDINGS, {
-        platform: "MacIntel",
-        context: { terminalFocus: true },
-      }),
-    );
   });
 });
 
@@ -699,12 +671,11 @@ describe("composer and pull request shortcuts", () => {
     assert.isNull(
       resolveShortcutCommand(event({ key: "a" }), DEFAULT_RESOLVED_KEYBINDINGS, options),
     );
-    assert.isFalse(
-      isSidebarToggleShortcut(
-        event({ key: "k", metaKey: true }),
-        DEFAULT_RESOLVED_KEYBINDINGS,
-        options,
-      ),
+    assert.isNull(
+      resolveShortcutCommand(event({ key: "k", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        ...options,
+        matchCommand: (command) => command === "sidebar.toggle",
+      }),
     );
     assert.strictEqual(reads, 0);
 

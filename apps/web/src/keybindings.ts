@@ -330,27 +330,35 @@ function matchShortcutCommand(
   return null;
 }
 
-export function resolveChatShortcutCommand(
-  event: ShortcutEventLike,
+const chatKeybindingsCache = new WeakMap<
+  ResolvedKeybindingsConfig,
+  WeakMap<ResolvedKeybindingsConfig, ResolvedKeybindingsConfig>
+>();
+
+/**
+ * The chat's bindings: app commands from the primary environment, project scripts from the
+ * active one. App commands resolve first, since the last matching rule wins.
+ */
+export function chatKeybindings(
   primaryKeybindings: ResolvedKeybindingsConfig,
   activeKeybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutResolveOptions,
-): KeybindingCommand | null {
-  const primaryCommand = resolveShortcutCommand(event, primaryKeybindings, options);
-  if (primaryCommand !== null && projectScriptIdFromCommand(primaryCommand) === null) {
-    return primaryCommand;
+): ResolvedKeybindingsConfig {
+  let byActive = chatKeybindingsCache.get(primaryKeybindings);
+  if (!byActive) {
+    byActive = new WeakMap();
+    chatKeybindingsCache.set(primaryKeybindings, byActive);
   }
-
-  const activeCommand = resolveShortcutCommand(event, activeKeybindings, {
-    ...options,
-    matchCommand: (command) =>
-      projectScriptIdFromCommand(command) !== null && (options?.matchCommand?.(command) ?? true),
-  });
-  if (activeCommand === null || projectScriptIdFromCommand(activeCommand) === null) return null;
-  // An app shortcut the caller ignores must still shadow a script bound to the same keys.
-  const { matchCommand: _, ...unfiltered } = options ?? {};
-  const shadow = primaryCommand ?? resolveShortcutCommand(event, primaryKeybindings, unfiltered);
-  return shadow !== null && projectScriptIdFromCommand(shadow) === null ? shadow : activeCommand;
+  let merged = byActive.get(activeKeybindings);
+  if (!merged) {
+    const isScript = (binding: ResolvedKeybindingsConfig[number]) =>
+      projectScriptIdFromCommand(binding.command) !== null;
+    merged = [
+      ...activeKeybindings.filter(isScript),
+      ...primaryKeybindings.filter((binding) => !isScript(binding)),
+    ];
+    byActive.set(activeKeybindings, merged);
+  }
+  return merged;
 }
 
 export function formatShortcutKeyLabel(key: string): string {
@@ -416,9 +424,7 @@ export function threadJumpIndexFromCommand(command: string): number | null {
   return index === -1 ? null : index;
 }
 
-export function threadTraversalDirectionFromCommand(
-  command: string | null,
-): "previous" | "next" | null {
+function threadTraversalDirectionFromCommand(command: string | null): "previous" | "next" | null {
   if (command === "thread.previous") return "previous";
   if (command === "thread.next") return "next";
   return null;
@@ -527,30 +533,6 @@ export function isDiffToggleShortcut(
   options?: ShortcutMatchOptions,
 ): boolean {
   return matchesCommandShortcut(event, keybindings, "diff.toggle", options);
-}
-
-export function isSidebarToggleShortcut(
-  event: ShortcutEventLike,
-  keybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutResolveOptions,
-): boolean {
-  if (!matchesCommandShortcut(event, keybindings, "sidebar.toggle", options)) return false;
-  // A focused terminal owns Ctrl chords, such as tmux's Ctrl+B prefix; Cmd never reaches it.
-  return !(
-    event.ctrlKey &&
-    (options?.readContext?.().terminalFocus ?? options?.context?.terminalFocus)
-  );
-}
-
-export function isOpenFavoriteEditorShortcut(
-  event: ShortcutEventLike,
-  keybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutMatchOptions,
-): boolean {
-  return (
-    event.repeat !== true &&
-    matchesCommandShortcut(event, keybindings, "editor.openFavorite", options)
-  );
 }
 
 /**

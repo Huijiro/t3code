@@ -24,7 +24,7 @@ import { textDirection } from "~/textDirection";
 import { ProjectRowActions } from "../ProjectComboboxRow";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
+import { ProjectPinButton, useProjectSearchPinShortcut } from "../ProjectPinButton";
 import { ADD_PROJECT_SCOPE_ITEM_VALUE, reduceSidebarProjectScopeMenuState } from "../Sidebar.logic";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
@@ -105,6 +105,7 @@ export function SidebarProjectScopeMenu({
   const baseFilter = ComboboxPrimitive.useFilter();
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
   const combobox = useVirtualizedCombobox();
+  const searchRef = useRef<HTMLInputElement>(null);
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
   const suppressNextScopeChangeRef = useRef(false);
 
@@ -118,6 +119,15 @@ export function SidebarProjectScopeMenu({
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
+  // The thread pin shortcut pins the highlighted project here.
+  useProjectSearchPinShortcut(searchRef, (event) => {
+    const scopeKey = combobox.getHighlightedKey();
+    const project = scopeKey ? projectGroupByScopeKey.get(scopeKey) : null;
+    if (!project || !canPinProjectGroup(project)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleProjectGroupPin(project);
+  });
 
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
@@ -292,6 +302,7 @@ export function SidebarProjectScopeMenu({
         render={<TooltipScrollDismissArea holdPositionOnExit />}
       >
         <ComboboxSearchInput
+          ref={searchRef}
           aria-label={gt`Search projects`}
           placeholder={gt`Search projects...`}
           value={menuState.query}
@@ -301,17 +312,6 @@ export function SidebarProjectScopeMenu({
             }
             const scopeKey = combobox.getHighlightedKey();
             const project = scopeKey ? projectGroupByScopeKey.get(scopeKey) : null;
-            // The thread pin shortcut pins the highlighted project here.
-            if (
-              project &&
-              canPinProjectGroup(project) &&
-              isProjectPinShortcut(event, keybindings)
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              toggleProjectGroupPin(project);
-              return;
-            }
             if (event.ctrlKey || event.altKey || event.metaKey) return;
             if (event.shiftKey && event.key === "Enter") {
               if (!project) return;

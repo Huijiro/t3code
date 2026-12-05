@@ -2,6 +2,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import type {
   AssistantCitation,
   EnvironmentId,
+  KeybindingCommand,
   ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
@@ -65,6 +66,32 @@ export function composerRequiresModifier(
   );
 }
 
+export type ComposerSendCommand =
+  | "composer.sendAlternate"
+  | "composer.sendBackground"
+  | "composer.sendAndNewThread"
+  | "composer.sendAndNextThread";
+
+function isComposerSendCommand(command: KeybindingCommand | null): command is ComposerSendCommand {
+  return (
+    command === "composer.sendAlternate" ||
+    command === "composer.sendBackground" ||
+    command === "composer.sendAndNewThread" ||
+    command === "composer.sendAndNextThread"
+  );
+}
+
+/** What a send command submits as right now, or null when it does not apply. */
+export function composerSendCommandIntent(
+  command: ComposerSendCommand,
+  state: { isDraftThread: boolean; isRunning: boolean },
+): ComposerSubmissionIntent | null {
+  if (command === "composer.sendAlternate") return state.isRunning ? "alternate" : null;
+  if (command === "composer.sendBackground") return state.isDraftThread ? "background" : null;
+  if (command === "composer.sendAndNextThread") return state.isDraftThread ? null : "next";
+  return state.isDraftThread ? null : "background";
+}
+
 export function composerSubmissionIntentForKey(input: {
   event: ShortcutEventLike & { isComposing?: boolean; keyCode?: number; repeat?: boolean };
   keybindings: ResolvedKeybindingsConfig;
@@ -104,10 +131,13 @@ export function composerSubmissionIntentForKey(input: {
       composerRequiresModifier: composerRequiresModifier(input.sendShortcut, input.prompt ?? ""),
     }),
   });
-  if (command === "composer.sendAlternate" && input.isRunning) return "alternate";
-  if (command === "composer.sendBackground" && input.isDraftThread) return "background";
-  if (command === "composer.sendAndNewThread" && !input.isDraftThread) return "background";
-  if (command === "composer.sendAndNextThread" && !input.isDraftThread) return "next";
+  if (isComposerSendCommand(command)) {
+    const intent = composerSendCommandIntent(command, {
+      isDraftThread: input.isDraftThread,
+      isRunning: input.isRunning === true,
+    });
+    if (intent !== null) return intent;
+  }
   // `useChatShortcuts` consumes `thread.steerQueuedMessage` whenever a queued message exists,
   // so reaching here means the queue is empty.
   if (

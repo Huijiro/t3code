@@ -88,11 +88,8 @@ import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore"
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
-import {
-  resolveShortcutCommand,
-  shortcutLabelForCommand,
-  type ShortcutMatchContext,
-} from "~/keybindings";
+import { shortcutLabelForCommand, type ShortcutMatchContext } from "~/keybindings";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { readLocalApi } from "~/localApi";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "~/components/ui/button";
@@ -1457,16 +1454,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   });
   const addSurfaceMenuBlocked = () =>
     !addSurfaceMenuOpen && document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
-  const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
-    if (
-      resolveShortcutCommand(event, props.keybindings, {
-        matchCommand: (candidate) => candidate === "rightPanel.new",
-        readContext: () => ({ ...props.getShortcutContext(), rightPanelOpen: true }),
-      }) !== "rightPanel.new"
-    )
-      return;
-    if (addSurfaceMenuBlocked()) return;
+  const onNewSurfaceShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (addSurfaceMenuBlocked()) return false;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat && !addSurfaceMenuOpen) {
@@ -1479,16 +1468,25 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const onMenuAction = useEffectEvent((action: string) => {
     if (action === "rightPanel.new" && !addSurfaceMenuBlocked()) setAddSurfaceMenuOpen(true);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open and can add a surface
+  const { keybindings } = props;
+  const readShortcutContext = useEffectEvent(() => props.getShortcutContext());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the new surface shortcut with the dispatcher and subscribes the desktop menu action (forwarded from a focused browser page) while the panel is open and can add a surface
   useEffect(() => {
     if (props.open === false || !canAddSurface) return;
-    document.addEventListener("keydown", onNewSurfaceKeyDown, true);
+    const unregister = registerCommands(
+      { "rightPanel.new": (event) => onNewSurfaceShortcut(event) },
+      {
+        capture: true,
+        keybindings: () => keybindings,
+        context: () => ({ ...readShortcutContext(), rightPanelOpen: true }),
+      },
+    );
     const unsubscribe = window.desktopBridge?.onMenuAction(onMenuAction);
     return () => {
-      document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
+      unregister();
       unsubscribe?.();
     };
-  }, [props.open, canAddSurface]);
+  }, [props.open, canAddSurface, keybindings]);
 
   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);

@@ -21,12 +21,8 @@ import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { useClosedViewStore } from "../closedViewStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
-import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybindings";
-import { isEditableFocused } from "../lib/editableFocus";
+import { effectiveShortcutsForCommand } from "../keybindings";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
-import { isPreviewFocused } from "../lib/previewFocus";
-import { isTerminalFocused } from "../lib/terminalFocus";
-import { isModelPickerOpen } from "../modelPickerVisibility";
 import {
   planNextReopen,
   issuesSearchForRestore,
@@ -41,7 +37,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
-import { blockConfirmationShortcut } from "../shortcuts/dispatcher";
+import { registerCommands } from "../shortcuts/dispatcher";
 import { serverEnvironment } from "../state/server";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../state/entities";
@@ -371,40 +367,28 @@ export function ReopenClosedViewShortcut() {
       });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown and the desktop menu action for the reopen closed view shortcut
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the reopen closed view command and its desktop menu action
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        isCommandPaletteOpen() ||
-        useClosedViewStore.getState().entries.length === 0 ||
-        (event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]"))
-      )
-        return;
-      const command = resolveShortcutCommand(event, keybindings, {
-        matchCommand: (candidate) => candidate === "view.reopenClosed",
-        readContext: () => ({
-          terminalFocus: isTerminalFocused(),
-          terminalOpen,
-          previewFocus: isPreviewFocused(),
-          previewOpen,
-          rightPanelOpen,
-          editableFocus: isEditableFocused(event.target),
-          modelPickerOpen: isModelPickerOpen(),
-        }),
-      });
-      if (command !== "view.reopenClosed") return;
-      if (blockConfirmationShortcut(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) enqueueReopen();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
+    const unregister = registerCommands(
+      {
+        "view.reopenClosed": (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) enqueueReopen();
+        },
+      },
+      {
+        capture: true,
+        when: () => !isCommandPaletteOpen() && useClosedViewStore.getState().entries.length > 0,
+        keybindings: () => keybindings,
+        context: () => ({ terminalOpen, previewOpen, rightPanelOpen }),
+      },
+    );
     const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
       if (action === "view.reopenClosed" && !isCommandPaletteOpen()) enqueueReopen();
     });
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      unregister();
       unsubscribe?.();
     };
   }, [keybindings, previewOpen, rightPanelOpen, terminalOpen]);

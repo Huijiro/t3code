@@ -19,14 +19,8 @@ import {
   undoLatestThreadAction,
 } from "../hooks/showThreadUndoNotice";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
-import {
-  isRichTextBoldShortcut,
-  isSidebarToggleShortcut,
-  resolveShortcutCommand,
-  shortcutLabelForCommand,
-} from "../keybindings";
+import { isRichTextBoldShortcut, shortcutLabelForCommand } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
-import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -63,8 +57,7 @@ import {
   useSidebar,
   useSidebarVisibility,
 } from "./ui/sidebar";
-import { appAtomRegistry } from "../rpc/atomRegistry";
-import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
+import { commandForKeyDown, registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
@@ -238,11 +231,26 @@ function registerThreadUndoCommands(
   readSidebarVisible: () => boolean,
 ): () => void {
   const threadSidebarShown = () => !isAppModalPage(router.state.location.pathname);
+  const context = (event: KeyboardEvent) => ({
+    ...readRoutePanelsOpen(router),
+    // A collapsed sidebar hides the notice, so text fields keep their own undo.
+    editableFocus:
+      isEditableFocused(event.target) && !(readSidebarVisible() && threadUndoClaimsShortcut()),
+  });
   const unregister = registerCommands(
-    {},
+    {
+      "thread.undo": (event) => {
+        if (isCommandPaletteOpen() || isModelPickerOpen()) return false;
+        if (!undoLatestThreadAction()) return false;
+        heldUndoKey = event.code;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+    },
     {
       capture: true,
       when: threadSidebarShown,
+      context,
       onKeyDown: (event) => {
         // Cancel a held key's repeats so they cannot fall through to the
         // editor's own undo, even after the last notice is gone.
@@ -253,34 +261,14 @@ function registerThreadUndoCommands(
           return true;
         }
         // A modifier tapped mid-hold leaves the held key repeating.
-        if (!MODIFIER_KEYS.has(event.key)) heldUndoKey = null;
-        const command = resolveShortcutCommand(
-          event,
-          appAtomRegistry.get(primaryServerKeybindingsAtom),
-          {
-            matchCommand: (candidate) => candidate === "thread.undo",
-            readContext: () => ({
-              terminalFocus: isTerminalFocused(),
-              previewFocus: isPreviewFocused(),
-              ...readRoutePanelsOpen(router),
-              // A collapsed sidebar hides the notice, so text fields keep their own undo.
-              editableFocus:
-                isEditableFocused(event.target) &&
-                !(readSidebarVisible() && threadUndoClaimsShortcut()),
-              modelPickerOpen: isModelPickerOpen(),
-            }),
-          },
-        );
-        if (command !== "thread.undo") {
-          if (!MODIFIER_KEYS.has(event.key)) releaseThreadUndoShortcut();
-          return false;
-        }
-        if (isCommandPaletteOpen() || isModelPickerOpen()) return false;
-        if (!undoLatestThreadAction()) return false;
-        heldUndoKey = event.code;
-        event.preventDefault();
-        event.stopPropagation();
-        return true;
+        if (MODIFIER_KEYS.has(event.key)) return false;
+        heldUndoKey = null;
+        const command = commandForKeyDown(event, {
+          context,
+          matchCommand: (candidate) => candidate === "thread.undo",
+        });
+        if (command !== "thread.undo") releaseThreadUndoShortcut();
+        return false;
       },
     },
   );
@@ -331,50 +319,39 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     context: { usagePageOpen },
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that toggles the sidebar on its shortcut
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the sidebar toggle command and menu action while a sidebar is shown
   useEffect(() => {
     // A hidden sidebar would still save the toggle, so the shortcut does nothing without one.
     if (!showSidebar) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest("[data-keybinding-capture]")
-      ) {
-        return;
-      }
-      if (
-        isRichTextBoldShortcut(event, window.getSelection()) &&
-        event.target instanceof HTMLElement &&
-        event.target.closest('[data-composer-rich-text="true"]')
-      ) {
-        // The rich-text composer claims Mod+B only to bold selected text;
-        // the toggle stays available everywhere else.
-        return;
-      }
-      if (
-        !isSidebarToggleShortcut(event, keybindings, {
-          readContext: () => ({
-            terminalFocus: isTerminalFocused(),
-            previewFocus: isPreviewFocused(),
-            ...readRoutePanelsOpen(router),
-            usagePageOpen,
-          }),
-        })
-      )
-        return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      toggleSidebar();
-    };
-
-    window.addEventListener("keydown", onKeyDown, true);
+    const unregister = registerCommands(
+      {
+        "sidebar.toggle": (event) => {
+          // A focused terminal owns Ctrl chords, such as tmux's Ctrl+B prefix; Cmd never reaches it.
+          if (event.ctrlKey && isTerminalFocused()) return false;
+          // The rich-text composer claims Mod+B only to bold selected text;
+          // the toggle stays available everywhere else.
+          if (
+            isRichTextBoldShortcut(event, window.getSelection()) &&
+            event.target instanceof HTMLElement &&
+            event.target.closest('[data-composer-rich-text="true"]')
+          )
+            return false;
+          event.preventDefault();
+          event.stopPropagation();
+          toggleSidebar();
+        },
+      },
+      {
+        capture: true,
+        keybindings: () => keybindings,
+        context: () => ({ ...readRoutePanelsOpen(router), usagePageOpen }),
+      },
+    );
     const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
       if (action === "sidebar.toggle") toggleSidebar();
     });
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      unregister();
       unsubscribe?.();
     };
   }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);

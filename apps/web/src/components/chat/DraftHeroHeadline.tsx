@@ -42,7 +42,7 @@ import { useProjects } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
+import { ProjectPinButton, useProjectSearchPinShortcut } from "../ProjectPinButton";
 import { useSortedProjectGroups } from "../CommandPaletteLookups";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import {
@@ -319,6 +319,7 @@ function DraftHeroProjectPicker({
   const baseFilter = ComboboxPrimitive.useFilter();
   const combobox = useVirtualizedCombobox();
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
+  const projectSearchRef = useRef<HTMLInputElement>(null);
 
   const projectPickerEntries = hasPopupContent
     ? buildSidebarProjectPickerEntries({
@@ -329,6 +330,14 @@ function DraftHeroProjectPicker({
   const projectEntryByKey: ReadonlyMap<string, SidebarProjectPickerEntry> = hasPopupContent
     ? new Map(projectPickerEntries.map((entry) => [entry.group.projectKey, entry] as const))
     : EMPTY_PICKER_ENTRY_MAP;
+  useProjectSearchPinShortcut(projectSearchRef, (event) => {
+    const highlighted = combobox.getHighlightedKey();
+    const group = highlighted ? projectEntryByKey.get(highlighted)?.group : undefined;
+    if (!group || !canPinProjectGroup(group)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleProjectGroupPin(group);
+  });
   const menuEntries = hasPopupContent
     ? projectPickerEntries.filter(
         ({ targetProject }) =>
@@ -447,16 +456,7 @@ function DraftHeroProjectPicker({
           placeholder={gt`Search projects...`}
           value={pickerQuery}
           onChange={(event) => setPickerQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            const highlighted = combobox.getHighlightedKey();
-            const group = highlighted ? projectEntryByKey.get(highlighted)?.group : undefined;
-            if (group && canPinProjectGroup(group) && isProjectPinShortcut(event, keybindings)) {
-              event.preventDefault();
-              event.stopPropagation();
-              toggleProjectGroupPin(group);
-            }
-          }}
+          ref={projectSearchRef}
         />
         <ComboboxEmpty>
           <T>No matching projects.</T>

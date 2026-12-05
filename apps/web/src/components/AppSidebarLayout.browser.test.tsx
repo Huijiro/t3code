@@ -13,6 +13,7 @@ vi.mock(import("../state/server"), async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+b", command: "sidebar.toggle", when: "!terminalFocus" },
+    { key: "ctrl+shift+b", command: "sidebar.toggle" },
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -97,5 +98,31 @@ describe("sidebar toggle shortcut", () => {
       document.documentElement.classList.remove("wco");
       document.documentElement.style.fontSize = previousFontSize;
     }
+  });
+
+  it("leaves Ctrl chords to a focused terminal even when the rule allows it, for tmux", async () => {
+    await page.viewport(1280, 800);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(
+      <AppSidebarLayout>
+        <div data-terminal-owner="drawer">
+          <textarea aria-label="Terminal input" />
+        </div>
+        <button type="button">Outside</button>
+      </AppSidebarLayout>,
+    );
+    const wrapper = screen.container.querySelector('[data-slot="sidebar-wrapper"]')!;
+    // The sidebar persists its state, so start from whatever the previous test left.
+    const initialState = wrapper.getAttribute("data-sidebar-state");
+
+    await userEvent.click(screen.getByRole("textbox", { name: "Terminal input" }));
+    await userEvent.keyboard("{Control>}{Shift>}b{/Shift}{/Control}");
+    expect(wrapper.getAttribute("data-sidebar-state")).toBe(initialState);
+
+    await userEvent.click(screen.getByRole("button", { name: "Outside" }));
+    await userEvent.keyboard("{Control>}{Shift>}b{/Shift}{/Control}");
+    await vi.waitFor(() =>
+      expect(wrapper.getAttribute("data-sidebar-state")).not.toBe(initialState),
+    );
   });
 });

@@ -97,7 +97,7 @@ import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
 import { RightPanelTabs, type RightPanelTabsHandle } from "../RightPanelTabs";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
+import { shortcutLabelForCommand } from "~/keybindings";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
@@ -1562,49 +1562,51 @@ export function PullRequestsPage() {
 
   const copyPullRequestFromShortcut = useEffectEvent((event: KeyboardEvent) => {
     const target = readActiveCopyTarget();
-    if (target === null) return;
+    if (target === null) return false;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) void copyActiveReference(target, { notifySuccess: true });
   });
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const closeActiveSurfaceFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (activePullRequestSurface === null) return;
+    if (activePullRequestSurface === null) return false;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat && !rightPanelTabsRef.current?.closeSelectedTabs())
       closeSurfaces([activePullRequestSurface]);
   });
   const toggleRightPanelFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!rightPanelAvailable) return;
+    if (!rightPanelAvailable) return false;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) toggleRightPanel();
   });
   const toggleRightPanelMaximizedFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!rightPanelState.isOpen && !rightPanelAvailable) return;
+    if (!rightPanelState.isOpen && !rightPanelAvailable) return false;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) toggleRightPanelMaximized();
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- document keydown listener for the right panel and copy-reference shortcuts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the page's right panel and copy-reference shortcuts with the dispatcher
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isCommandPaletteOpen()) return;
-      const command = resolveShortcutCommand(event, keybindings, {
-        context: getShortcutContext(),
-      });
-      if (isRightPanelShortcutBlockedByContextMenu(command)) return;
-      const isCloseOrToggle = command === "rightPanel.close" || command === "rightPanel.toggle";
-      if (isCloseOrToggle && document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
-        return;
-      if (command === "rightPanel.close") closeActiveSurfaceFromShortcut(event);
-      if (command === "rightPanel.toggle") toggleRightPanelFromShortcut(event);
-      if (command === "rightPanel.toggleMaximized") toggleRightPanelMaximizedFromShortcut(event);
-      if (command === "thread.copyReference") copyPullRequestFromShortcut(event);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    const closeOrToggleBlocked = (command: "rightPanel.close" | "rightPanel.toggle") =>
+      isRightPanelShortcutBlockedByContextMenu(command) ||
+      document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null;
+    return registerCommands(
+      {
+        "rightPanel.close": (event) =>
+          !closeOrToggleBlocked("rightPanel.close") && closeActiveSurfaceFromShortcut(event),
+        "rightPanel.toggle": (event) =>
+          !closeOrToggleBlocked("rightPanel.toggle") && toggleRightPanelFromShortcut(event),
+        "rightPanel.toggleMaximized": (event) => toggleRightPanelMaximizedFromShortcut(event),
+        "thread.copyReference": (event) => copyPullRequestFromShortcut(event),
+      },
+      {
+        when: () => !isCommandPaletteOpen(),
+        keybindings: () => keybindings,
+        context: getShortcutContext,
+      },
+    );
   }, [keybindings]);
 
   return (

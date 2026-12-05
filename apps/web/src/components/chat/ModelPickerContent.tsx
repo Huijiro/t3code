@@ -5,6 +5,7 @@ import {
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
+  type KeybindingCommand,
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
@@ -54,9 +55,9 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import {
   modelPickerJumpCommandForIndex,
   modelPickerJumpIndexFromCommand,
-  resolveShortcutCommand,
   shortcutLabelForCommand,
 } from "../../keybindings";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import {
   useEnvironmentModelPreferences,
   useToggleEnvironmentModelFavorite,
@@ -331,16 +332,37 @@ function ModelPickerList({
 }
 
 // Capture gives picker shortcuts priority over the composer.
-function WindowKeyDownListener({ onKeyDown }: { onKeyDown: (event: KeyboardEvent) => void }) {
-  const handleKeyDown = useEffectEvent(onKeyDown);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a capture-phase window keydown listener for the picker's lifetime
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => handleKeyDown(event);
-    window.addEventListener("keydown", listener, true);
-    return () => {
-      window.removeEventListener("keydown", listener, true);
-    };
-  }, []);
+function ModelPickerShortcuts(props: {
+  keybindings: ResolvedKeybindingsConfig;
+  terminalOpen: boolean;
+  onCommand: (event: KeyboardEvent, command: KeybindingCommand) => void;
+}) {
+  const handleCommand = useEffectEvent(props.onCommand);
+  const { keybindings, terminalOpen } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the picker's provider and model-jump shortcuts with the dispatcher for the picker's lifetime
+  useEffect(
+    () =>
+      registerCommands(
+        (command) =>
+          command === "modelPicker.previousProvider" ||
+          command === "modelPicker.nextProvider" ||
+          modelPickerJumpIndexFromCommand(command) !== null
+            ? (event) => handleCommand(event, command)
+            : undefined,
+        {
+          capture: true,
+          when: (event) => !event.repeat && !isCommandPaletteOpen(),
+          keybindings: () => keybindings,
+          context: () => ({
+            terminalFocus: false,
+            previewFocus: false,
+            terminalOpen,
+            modelPickerOpen: true,
+          }),
+        },
+      ),
+    [keybindings, terminalOpen],
+  );
   return null;
 }
 
@@ -552,11 +574,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return resolvedModel;
   };
 
-  const modelJumpShortcutContext = {
-    terminalFocus: false,
-    terminalOpen: props.terminalOpen,
-    modelPickerOpen: true,
-  } as const;
   const lockedProvider = props.lockedProvider;
   const lockedContinuationGroupKey = props.lockedContinuationGroupKey;
   const canOpenProviderSetup = onOpenProviderSetup !== undefined;
@@ -900,21 +917,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     selectedModelKeySet,
   };
 
-  const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-    if (
-      event.defaultPrevented ||
-      event.repeat ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      isCommandPaletteOpen()
-    ) {
-      return;
-    }
-
-    const command = resolveShortcutCommand(event, keybindings, {
-      platform: navigator.platform,
-      context: modelJumpShortcutContext,
-    });
+  const onShortcutCommand = (event: globalThis.KeyboardEvent, command: KeybindingCommand) => {
     if (command === "modelPicker.previousProvider" || command === "modelPicker.nextProvider") {
       event.preventDefault();
       event.stopPropagation();
@@ -933,7 +936,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       );
       return;
     }
-    const jumpIndex = modelPickerJumpIndexFromCommand(command ?? "");
+    const jumpIndex = modelPickerJumpIndexFromCommand(command);
     if (jumpIndex === null) {
       return;
     }
@@ -959,7 +962,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   return (
     // One provider, so moving between provider icons does not repeat the hover delay.
     <TooltipProvider>
-      <WindowKeyDownListener onKeyDown={onWindowKeyDown} />
+      <ModelPickerShortcuts
+        keybindings={keybindings}
+        terminalOpen={props.terminalOpen}
+        onCommand={onShortcutCommand}
+      />
       <div
         ref={pickerContentRef}
         className={cn(

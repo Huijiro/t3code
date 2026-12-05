@@ -7,6 +7,7 @@ import { Atom } from "effect/reactivity";
 import {
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
+  type KeybindingCommand,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
@@ -45,6 +46,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -101,7 +103,7 @@ import {
 import {
   METRIC_OPTIONS,
   WINDOW_OPTIONS,
-  resolveUsageShortcut,
+  isUsageShortcutTarget,
   type UsageMetric,
 } from "./usageShortcuts";
 import {
@@ -292,17 +294,7 @@ export function UsagePage() {
       setLimitsNow(Date.now());
       if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
     });
-  const onUsageKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      event.defaultPrevented ||
-      event.repeat ||
-      event.isComposing ||
-      isCommandPaletteOpen() ||
-      isModelPickerOpen()
-    )
-      return;
-
-    const command = resolveUsageShortcut(event, keybindings);
+  const onUsageCommand = useEffectEvent((event: KeyboardEvent, command: KeybindingCommand) => {
     if (command === "usage.open") {
       event.preventDefault();
       event.stopPropagation();
@@ -311,7 +303,7 @@ export function UsagePage() {
     }
     const metricOption = METRIC_OPTIONS.find((option) => option.command === command);
     const periodOption = WINDOW_OPTIONS.find((option) => option.command === command);
-    if (!metricOption && !periodOption) return;
+    if (!metricOption && !periodOption) return false;
 
     event.preventDefault();
     event.stopPropagation();
@@ -319,11 +311,29 @@ export function UsagePage() {
     if (periodOption && !showingLimits) selectWindow(periodOption.days);
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window capture keydown listener for usage metric, period, and close shortcuts
-  useEffect(() => {
-    globalThis.window.addEventListener("keydown", onUsageKeyDown, true);
-    return () => globalThis.window.removeEventListener("keydown", onUsageKeyDown, true);
-  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the usage metric, period, and close shortcuts with the dispatcher
+  useEffect(
+    () =>
+      registerCommands(
+        (command) =>
+          command === "usage.open" ||
+          METRIC_OPTIONS.some((option) => option.command === command) ||
+          WINDOW_OPTIONS.some((option) => option.command === command)
+            ? (event) => onUsageCommand(event, command)
+            : undefined,
+        {
+          capture: true,
+          when: (event) =>
+            !event.repeat &&
+            !isCommandPaletteOpen() &&
+            !isModelPickerOpen() &&
+            isUsageShortcutTarget(event.target),
+          keybindings: () => keybindings,
+          context: () => ({ terminalFocus: false, previewFocus: false, usagePageOpen: true }),
+        },
+      ),
+    [keybindings],
+  );
 
   const refreshWindow = () => {
     if (refreshingRef.current) return;

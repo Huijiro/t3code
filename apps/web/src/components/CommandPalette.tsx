@@ -53,6 +53,7 @@ import {
   type DesktopWslState,
   type EnvironmentId,
   type FilesystemBrowseResult,
+  type KeybindingCommand,
   SourceControlProviderKind,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type Project,
@@ -96,6 +97,7 @@ import { previewBridge } from "./preview/previewBridge";
 import {
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useId,
   useReducer,
   useRef,
@@ -290,7 +292,8 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
+import { threadJumpIndexFromCommand } from "../keybindings";
+import { registerCommands } from "../shortcuts/dispatcher";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -310,6 +313,14 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
+const PALETTE_INPUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+  "thread.pin",
+  "chat.new",
+  "chat.newLocal",
+  "chat.newWithoutProject",
+  "thread.copyReference",
+  "chat.find",
+]);
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
@@ -3084,73 +3095,85 @@ function OpenCommandPaletteDialog(props: {
     return useMetaForMod ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   }
 
+  const onPaletteCommand = useEffectEvent(
+    (event: globalThis.KeyboardEvent, command: KeybindingCommand): boolean | void => {
+      const claim = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      if (command === "thread.pin") {
+        const highlightedItem = findHighlightedCommandPaletteItem(
+          displayedGroups,
+          highlightedItemValue ??
+            (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
+        );
+        if (highlightedItem?.kind !== "action" || !highlightedItem.pin) return false;
+        claim();
+        highlightedItem.pin.toggle();
+        return;
+      }
+      // Global new-thread handlers ignore shortcuts while the palette is open.
+      const isJump = threadJumpIndexFromCommand(command) !== null;
+      const isNewThread =
+        command === "chat.new" ||
+        command === "chat.newLocal" ||
+        command === "chat.newWithoutProject";
+      if (isJump || isNewThread) {
+        const matchingItem = displayedGroups
+          .flatMap((group) => group.items)
+          .find((item) => item.shortcutCommand === command);
+        if (!isJump && !matchingItem) return false;
+        claim();
+        if (matchingItem) executeItem(matchingItem);
+        return;
+      }
+      if (command === "thread.copyReference") {
+        claim();
+        if (activeThreadReferenceCopyTarget === null) return;
+        setOpen(false);
+        void copyActiveThreadReference();
+        return;
+      }
+      // ChatView ignores shortcuts while the palette is open, so intercept find here.
+      if (command === "chat.find" && activeThreadKey !== null) {
+        claim();
+        setOpen(false);
+        if (supportsThreadFind) openThreadFind(activeThreadKey);
+        else
+          toastManager.add({
+            id: "thread-find-unavailable",
+            title: gt`Thread search is unavailable on this server.`,
+            description: gt`Update the server to enable it.`,
+          });
+        return;
+      }
+      return false;
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the palette input's command shortcuts with the dispatcher, ahead of the input's own key handling
+  useEffect(
+    () =>
+      registerCommands(
+        (command) =>
+          PALETTE_INPUT_COMMANDS.has(command) || threadJumpIndexFromCommand(command) !== null
+            ? (event) => onPaletteCommand(event, command)
+            : undefined,
+        {
+          capture: true,
+          when: (event) =>
+            event.target instanceof HTMLInputElement &&
+            event.target.closest("[data-command-palette]") !== null,
+          keybindings: () => keybindings,
+          context: () => ({ modelPickerOpen: false, editableFocus: true }),
+        },
+      ),
+    [keybindings],
+  );
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
     if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
       // Confirming an IME candidate must not submit a path or select a row.
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
-      return;
-    }
-
-    const command = resolveShortcutCommand(event, keybindings, {
-      platform: navigator.platform,
-      context: { modelPickerOpen: false, editableFocus: true },
-    });
-    if (command === "thread.pin") {
-      const highlightedItem = findHighlightedCommandPaletteItem(
-        displayedGroups,
-        highlightedItemValue ??
-          (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
-      );
-      if (highlightedItem?.kind === "action" && highlightedItem.pin) {
-        event.preventDefault();
-        event.stopPropagation();
-        highlightedItem.pin.toggle();
-        return;
-      }
-    }
-    // Global new-thread handlers ignore shortcuts while the palette is open.
-    const isJump = threadJumpIndexFromCommand(command ?? "") !== null;
-    const isNewThread =
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229 &&
-      (command === "chat.new" ||
-        command === "chat.newLocal" ||
-        command === "chat.newWithoutProject");
-    const matchingItem =
-      isJump || isNewThread
-        ? displayedGroups
-            .flatMap((group) => group.items)
-            .find((item) => item.shortcutCommand === command)
-        : undefined;
-    if (isJump || matchingItem) {
-      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
-      event.preventDefault();
-      event.stopPropagation();
-      if (matchingItem) {
-        executeItem(matchingItem);
-      }
-      return;
-    }
-    if (command === "thread.copyReference") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (activeThreadReferenceCopyTarget === null) return;
-      setOpen(false);
-      void copyActiveThreadReference();
-      return;
-    }
-    // ChatView ignores shortcuts while the palette is open, so intercept find here.
-    if (command === "chat.find" && activeThreadKey !== null && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      if (supportsThreadFind) openThreadFind(activeThreadKey);
-      else
-        toastManager.add({
-          id: "thread-find-unavailable",
-          title: gt`Thread search is unavailable on this server.`,
-          description: gt`Update the server to enable it.`,
-        });
       return;
     }
 

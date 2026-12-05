@@ -75,6 +75,7 @@ import {
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadGroup,
+  THREAD_JUMP_KEYBINDING_COMMANDS,
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
@@ -100,13 +101,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../env";
-import {
-  resolveShortcutCommand,
-  shortcutLabelForCommand,
-  threadJumpCommandForIndex,
-  threadJumpIndexFromCommand,
-  threadTraversalDirectionFromCommand,
-} from "../keybindings";
+import { shortcutLabelForCommand, threadJumpCommandForIndex } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
@@ -258,7 +253,11 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
-import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
+import {
+  type CommandHandlers,
+  isInsideKeybindingCapture,
+  registerCommands,
+} from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import {
   joinableGroups,
@@ -3334,59 +3333,53 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       handleThreadContextMenu(threadRef, position, source, true),
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers thread navigation commands against the current thread list
   useEffect(() => {
-    const onWindowKeyDown = (event: KeyboardEvent, capture: boolean) => {
-      if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
-        return;
-      }
-      if (isInsideKeybindingCapture(event.target)) return;
-      const command = resolveShortcutCommand(event, keybindings, {
-        platform: navigator.platform,
-        matchCommand: (candidate) =>
-          capture
-            ? threadTraversalDirectionFromCommand(candidate) !== null
-            : threadJumpIndexFromCommand(candidate) !== null,
-        readContext: () => threadShortcutContext(routeThreadRef),
-      });
-      const navigateToRowKey = (targetRowKey: string | null) => {
-        if (!targetRowKey) return false;
-        const targetDraftId = draftIdByRowKey.get(targetRowKey);
-        const targetThread = threadByKey.get(targetRowKey);
-        if (targetDraftId === undefined && !targetThread) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
-        else if (targetThread)
-          navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
-        return true;
-      };
+    const navigateToRowKey = (event: KeyboardEvent, targetRowKey: string | null) => {
+      if (!targetRowKey) return false;
+      const targetDraftId = draftIdByRowKey.get(targetRowKey);
+      const targetThread = threadByKey.get(targetRowKey);
+      if (targetDraftId === undefined && !targetThread) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
+      else if (targetThread)
+        navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+      return true;
+    };
+    const traverse = (direction: "previous" | "next") => (event: KeyboardEvent) =>
+      navigateToRowKey(
+        event,
+        resolveAdjacentThreadId({
+          threadIds: orderedRowKeys,
+          currentThreadId: routeRowKey,
+          direction,
+        }),
+      );
+    const jumps: CommandHandlers = {};
+    THREAD_JUMP_KEYBINDING_COMMANDS.forEach((command, index) => {
+      jumps[command] = (event) => navigateToRowKey(event, orderedRowKeys[index] ?? null);
+    });
+    const options = {
+      when: (event: KeyboardEvent) =>
+        !event.repeat &&
+        !isCommandPaletteOpen() &&
+        !isModelPickerOpen() &&
+        !isInsideKeybindingCapture(event.target),
+      keybindings: () => keybindings,
+      context: () => threadShortcutContext(routeThreadRef),
+    };
+    const disposers = [
       // Traversal runs before a focused editor can consume the key. Jumps wait for the
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
-      const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
-      const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
-      if (traversalDirection === null && jumpIndex === null) return;
-      if (blockConfirmationShortcut(event)) return;
-      if (traversalDirection !== null) {
-        navigateToRowKey(
-          resolveAdjacentThreadId({
-            threadIds: orderedRowKeys,
-            currentThreadId: routeRowKey,
-            direction: traversalDirection,
-          }),
-        );
-        return;
-      }
-      if (jumpIndex === null) return;
-      navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
-    };
-    const onCaptureKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, true);
-    const onBubbleKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, false);
-    window.addEventListener("keydown", onCaptureKeyDown, true);
-    window.addEventListener("keydown", onBubbleKeyDown);
+      registerCommands(
+        { "thread.previous": traverse("previous"), "thread.next": traverse("next") },
+        { ...options, capture: true },
+      ),
+      registerCommands(jumps, options),
+    ];
     return () => {
-      window.removeEventListener("keydown", onCaptureKeyDown, true);
-      window.removeEventListener("keydown", onBubbleKeyDown);
+      for (const dispose of disposers) dispose();
     };
   }, [
     draftIdByRowKey,

@@ -99,7 +99,9 @@ import {
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
   composerRequiresModifier,
+  composerSendCommandIntent,
   composerSubmissionIntentForKey,
+  type ComposerSendCommand,
   composerStateAtPromptEnd,
   detectComposerTrigger,
   expandCollapsedComposerCursor,
@@ -365,6 +367,8 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { isCommandPaletteOpen } from "~/commandPaletteBus";
+import { registerCommands } from "~/shortcuts/dispatcher";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -2885,6 +2889,58 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       );
     },
   });
+  const submitFromSendCommand = useEffectEvent(
+    (event: KeyboardEvent, command: ComposerSendCommand): boolean | void => {
+      const running = phase === "running" || phase === "connecting";
+      const intent = composerSendCommandIntent(command, {
+        isDraftThread: routeKind === "draft",
+        isRunning: running,
+      });
+      if (intent === null) return false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      submitComposer(
+        undefined,
+        resolveComposerDispatchMode({
+          running,
+          alternateModifier: intent === "alternate",
+          canSteer,
+          activeTurnDefault: followUpBehavior,
+        }),
+        intent,
+      );
+    },
+  );
+  const readSendCommandContext = useEffectEvent((event: KeyboardEvent) => ({
+    ...getShortcutContext(event.target),
+    composerFocus: true,
+    draftThreadRoute: routeKind === "draft",
+    turnRunning: phase === "running" || phase === "connecting",
+    composerRequiresModifier: composerRequiresModifier(settings.sendShortcut, promptRef.current),
+  }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this composer's send commands with the dispatcher while it holds focus
+  useEffect(() => {
+    const send = (command: ComposerSendCommand) => (event: KeyboardEvent) =>
+      submitFromSendCommand(event, command);
+    return registerCommands(
+      {
+        "composer.sendAlternate": send("composer.sendAlternate"),
+        "composer.sendBackground": send("composer.sendBackground"),
+        "composer.sendAndNewThread": send("composer.sendAndNewThread"),
+        "composer.sendAndNextThread": send("composer.sendAndNextThread"),
+      },
+      {
+        capture: true,
+        when: (event) =>
+          !event.repeat &&
+          !isCommandPaletteOpen() &&
+          event.target instanceof Node &&
+          composerFormRef.current?.contains(event.target) === true,
+        keybindings: () => keybindings,
+        context: readSendCommandContext,
+      },
+    );
+  }, [keybindings]);
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";

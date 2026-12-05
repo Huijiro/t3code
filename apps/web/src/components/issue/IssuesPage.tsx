@@ -21,6 +21,7 @@ import type {
   IssueListState,
   IssueTrackerKind,
   IssueTrackerSummary,
+  KeybindingCommand,
   ProjectId,
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -99,7 +100,8 @@ import { isElectron } from "~/env";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { copyActiveReference } from "~/lib/copyThreadReference";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
+import { shortcutLabelForCommand } from "~/keybindings";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -543,36 +545,46 @@ export function IssuesPage() {
   });
 
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
-  const onRightPanelKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || isCommandPaletteOpen() || panelSurface === null) return;
-    const command = resolveShortcutCommand(event, keybindings, {
-      context: { ...getShortcutContext(), rightPanelOpen: rightPanelState.isOpen },
-    });
-    if (command === "thread.copyReference") {
-      const target = readActiveCopyTarget();
-      if (target === null) return;
+  const onRightPanelShortcut = useEffectEvent(
+    (event: KeyboardEvent, command: KeybindingCommand) => {
+      if (panelSurface === null) return false;
+      if (command === "rightPanel.close" && !rightPanelState.isOpen) return false;
+      if (isRightPanelShortcutBlockedByContextMenu(command)) return false;
+      if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) void copyActiveReference(target, { notifySuccess: true });
-      return;
-    }
-    if (command === "rightPanel.close" && !rightPanelState.isOpen) return;
-    if (command !== "rightPanel.toggle" && command !== "rightPanel.close") return;
-    if (isRightPanelShortcutBlockedByContextMenu(command)) return;
-    if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return;
+      if (event.repeat) return;
+      if (command === "rightPanel.close") {
+        if (!rightPanelTabsRef.current?.closeSelectedTabs()) closeSurfaces([panelSurface]);
+      } else toggleRightPanel();
+    },
+  );
+  const onCopyReferenceShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (panelSurface === null) return false;
+    const target = readActiveCopyTarget();
+    if (target === null) return false;
     event.preventDefault();
     event.stopPropagation();
-    if (event.repeat) return;
-    if (command === "rightPanel.close") {
-      if (!rightPanelTabsRef.current?.closeSelectedTabs()) closeSurfaces([panelSurface]);
-    } else toggleRightPanel();
+    if (!event.repeat) void copyActiveReference(target, { notifySuccess: true });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the document right panel shortcut
-  useEffect(() => {
-    document.addEventListener("keydown", onRightPanelKeyDown);
-    return () => document.removeEventListener("keydown", onRightPanelKeyDown);
-  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the page's right panel shortcuts with the dispatcher
+  useEffect(
+    () =>
+      registerCommands(
+        {
+          "rightPanel.toggle": (event) => onRightPanelShortcut(event, "rightPanel.toggle"),
+          "rightPanel.close": (event) => onRightPanelShortcut(event, "rightPanel.close"),
+          "thread.copyReference": onCopyReferenceShortcut,
+        },
+        {
+          when: () => !isCommandPaletteOpen(),
+          keybindings: () => keybindings,
+          context: () => ({ ...getShortcutContext(), rightPanelOpen: rightPanelState.isOpen }),
+        },
+      ),
+    [keybindings, rightPanelState.isOpen],
+  );
 
   // Every writable scope the workspace has, for the composer.
 

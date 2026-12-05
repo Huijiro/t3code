@@ -59,7 +59,8 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
-import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
+import { type ShortcutMatchContext } from "~/keybindings";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   prepareDraftCheckout,
@@ -692,18 +693,6 @@ export function PullRequestDetailPanel({
       }),
   });
   const copyFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      !shortcutsEnabled ||
-      backgroundThread ||
-      event.defaultPrevented ||
-      isCommandPaletteOpen() ||
-      (event.target instanceof Element && event.target.closest("[data-keybinding-capture]"))
-    )
-      return;
-    const command = resolveShortcutCommand(event, keybindings, {
-      context: getShortcutContext(),
-    });
-    if (command !== "pullRequest.copyNumber") return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat)
@@ -721,13 +710,20 @@ export function PullRequestDetailPanel({
         ),
       );
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown capture listener for the copy-number shortcut
+  const readShortcutContext = useEffectEvent(() => getShortcutContext());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the copy-number shortcut with the dispatcher
   useEffect(() => {
     if (!shortcutsEnabled || backgroundThread) return;
-    const onKeyDown = (event: KeyboardEvent) => copyFromShortcut(event);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [backgroundThread, shortcutsEnabled]);
+    return registerCommands(
+      { "pullRequest.copyNumber": (event) => copyFromShortcut(event) },
+      {
+        capture: true,
+        when: () => !isCommandPaletteOpen(),
+        keybindings: () => keybindings,
+        context: () => readShortcutContext(),
+      },
+    );
+  }, [backgroundThread, shortcutsEnabled, keybindings]);
   const autoMergeKey = `${pullRequestKey}:${detail?.autoMergeMethod ?? ""}`;
   const [seenAutoMergeKey, setSeenAutoMergeKey] = useState<string | null>(null);
   if (seenAutoMergeKey !== autoMergeKey) {

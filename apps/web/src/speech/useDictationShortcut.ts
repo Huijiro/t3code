@@ -4,8 +4,9 @@ import { useEffect, useRef, type RefObject } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { useClientSettings } from "../hooks/useSettings";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
+import { shortcutLabelForCommand } from "../keybindings";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
+import { registerCommands } from "../shortcuts/dispatcher";
 
 const HOLD_THRESHOLD_MS = 300;
 
@@ -151,48 +152,29 @@ export function useDictationShortcut(input: ShortcutInput) {
     current.current = input;
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the window keyboard listeners and dictation target registry entry
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the dictation shortcut scope and dictation target registry entry
   useEffect(() => {
     if (typeof window === "undefined") return;
     shortcutTargets.set(id.current, () => current.current);
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!ownsShortcut(id.current)) return;
-      if (event.isComposing || event.keyCode === 229) return;
+    const cancelOnEscape = (event: KeyboardEvent) => {
       const { speech } = current.current;
       if (
-        event.defaultPrevented ||
-        isCommandPaletteOpen() ||
-        (event.target instanceof Element && event.target.closest("[data-keybinding-capture]"))
+        event.key !== "Escape" ||
+        event.isComposing ||
+        (held === null && (speech.state.phase === "idle" || speech.state.phase === "error")) ||
+        inOtherShortcutTarget(id.current, event)
       )
-        return;
-      if (
-        event.key === "Escape" &&
-        (held !== null || (speech.state.phase !== "idle" && speech.state.phase !== "error")) &&
-        !inOtherShortcutTarget(id.current, event)
-      ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        speech.cancel();
-        cancelHold();
-        return;
-      }
-      const { keybindings, terminalOpen, modelPickerOpen, disabled } = current.current;
-      const previewFocus = current.current.previewFocus ?? false;
-      const command = resolveShortcutCommand(event, keybindings, {
-        matchCommand: (candidate) => candidate === "composer.dictation",
-        readContext: () => ({
-          terminalFocus: getTerminalFocusOwner() !== null,
-          terminalOpen,
-          modelPickerOpen,
-          previewFocus,
-          previewOpen: previewFocus,
-          ...(previewFocus ? { editableFocus: true } : {}),
-        }),
-      });
-      if (command !== "composer.dictation") return;
+        return false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      speech.cancel();
+      cancelHold();
+    };
+    const onDictation = (event: KeyboardEvent) => {
+      const { speech, disabled } = current.current;
       const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
-      if (canStart && (!speech.available || disabled)) return;
+      if (canStart && (!speech.available || disabled)) return false;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat || (!canStart && speech.state.phase !== "recording")) return;
@@ -213,6 +195,27 @@ export function useDictationShortcut(input: ShortcutInput) {
         recording: speech.bindRecording(),
       });
     };
+    const unregister = registerCommands(
+      { "composer.dictation": onDictation },
+      {
+        capture: true,
+        when: () => ownsShortcut(id.current) && !isCommandPaletteOpen(),
+        onKeyDown: cancelOnEscape,
+        keybindings: () => current.current.keybindings,
+        context: () => {
+          const { terminalOpen, modelPickerOpen } = current.current;
+          const previewFocus = current.current.previewFocus ?? false;
+          return {
+            terminalFocus: getTerminalFocusOwner() !== null,
+            terminalOpen,
+            modelPickerOpen,
+            previewFocus,
+            previewOpen: previewFocus,
+            ...(previewFocus ? { editableFocus: true } : {}),
+          };
+        },
+      },
+    );
     const relay = (event: KeyboardEvent) => {
       relayedFrom.set(event, id.current);
       window.dispatchEvent(event);
@@ -222,11 +225,10 @@ export function useDictationShortcut(input: ShortcutInput) {
       keyup: relay,
       blur: releaseHoldOnBlur,
     });
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       shortcutTargets.delete(id.current);
       unsubscribe?.();
-      window.removeEventListener("keydown", onKeyDown, true);
+      unregister();
     };
   }, [mode, subscribeKeys]);
 

@@ -3,7 +3,14 @@ import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
 import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   type DesktopDiscoveredSshHost,
@@ -54,9 +61,9 @@ import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desk
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
-  resolveShortcutCommand,
   shortcutLabelForCommand,
   threadJumpCommandForIndex,
   threadJumpIndexFromCommand,
@@ -70,6 +77,7 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const SSH_PROTOCOL_NAME = "SSH";
+const SSH_HOST_INPUT_ID = "saved-backend-ssh-host";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
@@ -331,25 +339,41 @@ export function AddEnvironmentDialog({
     await connectSavedBackendSshTarget(resolved);
   };
 
+  const selectSshHostFromShortcut = useEffectEvent(
+    (event: globalThis.KeyboardEvent, index: number) => {
+      if (!sshHostSuggestionsOpen || !hasSshHostSuggestionContent) return false;
+      const target = filteredDiscoveredSshHosts[index];
+      if (!target) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      setSshHostSuggestionsOpen(false);
+      void handleSelectSshHostSuggestion(target);
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the SSH host suggestion jump shortcuts with the dispatcher
+  useEffect(
+    () =>
+      registerCommands(
+        (command) => {
+          const index = threadJumpIndexFromCommand(command);
+          return index === null ? undefined : (event) => selectSshHostFromShortcut(event, index);
+        },
+        {
+          capture: true,
+          when: (event) =>
+            event.target instanceof HTMLElement && event.target.id === SSH_HOST_INPUT_ID,
+          keybindings: () => keybindings,
+          context: () => ({ modelPickerOpen: false }),
+        },
+      ),
+    [keybindings],
+  );
+
   const handleSavedBackendSshHostKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 
     const isSshHostPopupVisible = sshHostSuggestionsOpen && hasSshHostSuggestionContent;
     if (isSshHostPopupVisible) {
-      const command = resolveShortcutCommand(event, keybindings, {
-        platform: navigator.platform,
-        context: { modelPickerOpen: false },
-      });
-      const index = threadJumpIndexFromCommand(command ?? "");
-      const target = index === null ? undefined : filteredDiscoveredSshHosts[index];
-      if (target) {
-        event.preventDefault();
-        event.stopPropagation();
-        setSshHostSuggestionsOpen(false);
-        void handleSelectSshHostSuggestion(target);
-        return;
-      }
-
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -528,7 +552,7 @@ export function AddEnvironmentDialog({
       <div className="space-y-3">
         <div className="block">
           <label
-            htmlFor="saved-backend-ssh-host"
+            htmlFor={SSH_HOST_INPUT_ID}
             className="mb-1.5 block text-xs font-medium text-foreground"
           >
             <T>SSH host or alias</T>
@@ -555,7 +579,7 @@ export function AddEnvironmentDialog({
             }}
           >
             <AutocompleteInput
-              id="saved-backend-ssh-host"
+              id={SSH_HOST_INPUT_ID}
               onKeyDown={handleSavedBackendSshHostKeyDown}
               placeholder={gt`Search hosts or type devbox`}
               disabled={isAddingSavedBackend}
