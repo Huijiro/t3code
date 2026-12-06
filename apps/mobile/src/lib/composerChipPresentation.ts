@@ -139,6 +139,8 @@ export function contextChipPresentation(
       readonly state?: string;
       readonly isDraft?: boolean;
     };
+    readonly issue?: unknown;
+    readonly discussion?: unknown;
   },
 ): ContextChipPresentation {
   const presentationKind =
@@ -153,9 +155,9 @@ export function contextChipPresentation(
         ? "image"
         : kind === "review-comment" && record?.sectionId?.startsWith("pull-request:")
           ? "pull-request"
-          : kind === "review-comment" && record?.sectionId?.startsWith("issue:")
+          : kind === "review-comment" && record?.issue !== undefined
             ? "issue"
-            : kind === "review-comment" && record?.sectionId?.startsWith("discussion:")
+            : kind === "review-comment" && record?.discussion !== undefined
               ? "discussion"
               : kind;
   if (presentationKind === "pull-request") {

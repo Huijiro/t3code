@@ -117,14 +117,8 @@ export function reviewCommentContextLabel(
   if (isPullRequestSummaryContext(comment) && pullRequestNumber !== null) {
     return `#${pullRequestNumber}`;
   }
-  const issueNumber = /^issue:(\d+)$/u.exec(comment.sectionId)?.[1];
-  if (isIssueSummaryContext(comment) && issueNumber !== undefined) {
-    return `#${issueNumber}`;
-  }
-  const discussionNumber = /^discussion:(\d+)$/u.exec(comment.sectionId)?.[1];
-  if (isDiscussionSummaryContext(comment) && discussionNumber !== undefined) {
-    return `#${discussionNumber}`;
-  }
+  const reference = comment.issue ?? comment.discussion;
+  if (reference !== undefined) return `#${reference.number}`;
   const diffRange = /^([+-]?)(\d+)(?: to \1(\d+))?$/u.exec(comment.rangeLabel);
   const rangeLabel = diffRange
     ? diffRangeLabel(diffRange[2]!, diffRange[3], diffRange[1] === "-", resolve)
@@ -228,19 +222,11 @@ export function isPullRequestSummaryContext(comment: ReviewCommentPresentation):
 }
 
 export function isIssueSummaryContext(comment: ReviewCommentPresentation): boolean {
-  return (
-    comment.diff.trim().length === 0 &&
-    comment.sectionId.startsWith("issue:") &&
-    /^Issue #\d+$/u.test(comment.filePath)
-  );
+  return comment.issue !== undefined;
 }
 
 export function isDiscussionSummaryContext(comment: ReviewCommentPresentation): boolean {
-  return (
-    comment.diff.trim().length === 0 &&
-    comment.sectionId.startsWith("discussion:") &&
-    /^Discussion #\d+$/u.test(comment.filePath)
-  );
+  return comment.discussion !== undefined;
 }
 
 function pullRequestContextNumber(comment: ReviewCommentPresentation): number | null {
@@ -492,6 +478,8 @@ export function reviewCommentContextRecord(
     diff: clampContextText(comment.diff, COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS),
     ...(comment.fenceLanguage !== undefined ? { fenceLanguage: comment.fenceLanguage } : {}),
     ...(comment.pullRequest !== undefined ? { pullRequest: comment.pullRequest } : {}),
+    ...(comment.issue !== undefined ? { issue: comment.issue } : {}),
+    ...(comment.discussion !== undefined ? { discussion: comment.discussion } : {}),
   };
 }
 
@@ -772,6 +760,8 @@ export function reviewCommentFromRecord(record: ReviewCommentContextRecord): Rev
     diff: record.diff,
     ...(record.fenceLanguage !== undefined ? { fenceLanguage: record.fenceLanguage } : {}),
     ...(record.pullRequest !== undefined ? { pullRequest: record.pullRequest } : {}),
+    ...(record.issue !== undefined ? { issue: record.issue } : {}),
+    ...(record.discussion !== undefined ? { discussion: record.discussion } : {}),
   };
 }
 

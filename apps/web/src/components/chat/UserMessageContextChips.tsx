@@ -40,8 +40,6 @@ import {
   UnresolvedChip,
 } from "../contextChipParts";
 import {
-  isDiscussionSummaryContext,
-  isIssueSummaryContext,
   isPullRequestSummaryContext,
   previewAnnotationTargetText,
   pullRequestContextDisplayState,
@@ -487,17 +485,64 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
         if (record.kind !== "review-comment") {
           return <UnavailableUserMessageContextChip {...context} />;
         }
+        const issue = record.issue;
+        if (issue !== undefined) {
+          const label = `#${issue.number}`;
+          const state =
+            issue.state === "open"
+              ? context.m(msg({ context: "issue state" })`Open`)
+              : context.m(msg({ context: "issue state" })`Closed`);
+          return (
+            <UserMessageContextPopover
+              copyMarkdown={context.copyMarkdown}
+              accessibleLabel={context.m(msg`Issue, ${{ label }}, ${{ title: issue.title }}`)}
+              kind="issue"
+              icon={<CircleDotIcon />}
+              label={label}
+            >
+              <UserMessageRepoReferenceCard
+                title={issue.title}
+                meta={context.m(msg`Issue ${{ label }} · ${{ state }}`)}
+                text={record.text}
+              />
+            </UserMessageContextPopover>
+          );
+        }
+        const discussion = record.discussion;
+        if (discussion !== undefined) {
+          const label = `#${discussion.number}`;
+          const state =
+            discussion.state === "open"
+              ? context.m(msg({ context: "discussion state" })`Open`)
+              : context.m(msg({ context: "discussion state" })`Closed`);
+          const category = discussion.category;
+          return (
+            <UserMessageContextPopover
+              copyMarkdown={context.copyMarkdown}
+              accessibleLabel={context.m(
+                msg`Discussion, ${{ label }}, ${{ title: discussion.title }}`,
+              )}
+              kind="discussion"
+              icon={<MessagesSquareIcon />}
+              label={label}
+            >
+              <UserMessageRepoReferenceCard
+                title={discussion.title}
+                meta={
+                  category
+                    ? context.m(msg`Discussion ${{ label }} · ${{ state }} · ${{ category }}`)
+                    : context.m(msg`Discussion ${{ label }} · ${{ state }}`)
+                }
+                text={record.text}
+              />
+            </UserMessageContextPopover>
+          );
+        }
         const isPullRequest = isPullRequestSummaryContext(record);
-        const isIssue = isIssueSummaryContext(record);
-        const isDiscussion = isDiscussionSummaryContext(record);
         const label = reviewCommentContextLabel(record, context.m);
         const kindLabel = isPullRequest
           ? pullRequestContextKindLabel(record, context.m)
-          : isIssue
-            ? context.m(msg("Issue"))
-            : isDiscussion
-              ? context.m(msg("Discussion"))
-              : context.m(msg("Review comment"));
+          : context.m(msg("Review comment"));
         const pullRequestState = pullRequestContextDisplayState(record) ?? "unknown";
         if (isPullRequest && record.pullRequest !== undefined) {
           return (
@@ -518,26 +563,8 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                   )
                 : context.m(msg`${{ kind: kindLabel }}, ${{ label }}`)
             }
-            kind={
-              isPullRequest
-                ? PULL_REQUEST_CHIP_KINDS[pullRequestState]
-                : isIssue
-                  ? "issue"
-                  : isDiscussion
-                    ? "discussion"
-                    : "review-comment"
-            }
-            icon={
-              isPullRequest ? (
-                <PullRequestGlyph.pullRequest />
-              ) : isIssue ? (
-                <CircleDotIcon />
-              ) : isDiscussion ? (
-                <MessagesSquareIcon />
-              ) : (
-                <MessageCircleIcon />
-              )
-            }
+            kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
+            icon={isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
             label={label}
             onPreload={preloadUserMessageReviewCommentCard}
           >
@@ -560,67 +587,6 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                 }}
               />
             </Suspense>
-          </UserMessageContextPopover>
-        );
-      },
-    },
-    {
-      kind: "issue",
-      canRender: (record) => record.kind === "issue",
-      render: (record, context) => {
-        if (record.kind !== "issue") return <UnavailableUserMessageContextChip {...context} />;
-        const label = `#${record.issue.number}`;
-        const state =
-          record.issue.state === "open"
-            ? context.m(msg({ context: "issue state" })`Open`)
-            : context.m(msg({ context: "issue state" })`Closed`);
-        return (
-          <UserMessageContextPopover
-            copyMarkdown={context.copyMarkdown}
-            accessibleLabel={context.m(msg`Issue, ${{ label }}, ${{ title: record.issue.title }}`)}
-            kind="issue"
-            icon={<CircleDotIcon />}
-            label={label}
-          >
-            <UserMessageRepoReferenceCard
-              title={record.issue.title}
-              meta={context.m(msg`Issue ${{ label }} · ${{ state }}`)}
-              text={record.text}
-            />
-          </UserMessageContextPopover>
-        );
-      },
-    },
-    {
-      kind: "discussion",
-      canRender: (record) => record.kind === "discussion",
-      render: (record, context) => {
-        if (record.kind !== "discussion") return <UnavailableUserMessageContextChip {...context} />;
-        const label = `#${record.discussion.number}`;
-        const state =
-          record.discussion.state === "open"
-            ? context.m(msg({ context: "discussion state" })`Open`)
-            : context.m(msg({ context: "discussion state" })`Closed`);
-        const category = record.discussion.category;
-        return (
-          <UserMessageContextPopover
-            copyMarkdown={context.copyMarkdown}
-            accessibleLabel={context.m(
-              msg`Discussion, ${{ label }}, ${{ title: record.discussion.title }}`,
-            )}
-            kind="discussion"
-            icon={<MessagesSquareIcon />}
-            label={label}
-          >
-            <UserMessageRepoReferenceCard
-              title={record.discussion.title}
-              meta={
-                category
-                  ? context.m(msg`Discussion ${{ label }} · ${{ state }} · ${{ category }}`)
-                  : context.m(msg`Discussion ${{ label }} · ${{ state }}`)
-              }
-              text={record.text}
-            />
           </UserMessageContextPopover>
         );
       },

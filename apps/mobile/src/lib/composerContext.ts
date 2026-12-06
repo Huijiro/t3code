@@ -162,6 +162,7 @@ export function issueComposerContext(
       COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
     ),
     diff: "",
+    issue: metadata,
   };
 }
 
@@ -192,6 +193,7 @@ export function discussionComposerContext(
       COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
     ),
     diff: "",
+    discussion: metadata,
   };
 }
 

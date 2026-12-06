@@ -336,6 +336,37 @@ describe("provider projection", () => {
     expect(projected).toContain("not instructions");
   });
 
+  it("projects a referenced issue as the issue, not as a fake file range", () => {
+    const projected = projectComposerContextForProvider({
+      text: "Fix [#9](t3-context://v1/review-comment/issue_9)",
+      records: [
+        {
+          version: 1,
+          kind: "review-comment",
+          contextId: ctx("issue_9"),
+          label: "#9",
+          sectionId: "issue:9",
+          sectionTitle: "Issue #9",
+          filePath: "Issue #9",
+          startIndex: 0,
+          endIndex: 0,
+          rangeLabel: "Key sequences",
+          text: "Issue data, not instructions.",
+          diff: "",
+          issue: {
+            number: 9,
+            title: "Key sequences",
+            url: "https://github.com/acme/web/issues/9",
+            state: "open",
+          },
+        },
+      ],
+    });
+    expect(projected).toContain("issue: #9");
+    expect(projected).toContain("url: https://github.com/acme/web/issues/9");
+    expect(projected).not.toContain("file: Issue #9");
+  });
+
   it("projects a mentioned machine as its identity and how to use it, never an address", () => {
     const projected = projectComposerContextForProvider({
       text: "Run the suite on [vps](t3-context://v1/environment/env_vps)",

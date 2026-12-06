@@ -25,8 +25,6 @@ export const COMPOSER_CONTEXT_KINDS = [
   "element",
   "preview-annotation",
   "review-comment",
-  "issue",
-  "discussion",
   "mention",
   "skill",
   "thread",
@@ -227,24 +225,10 @@ export const ReviewCommentContextRecord = Schema.Struct({
   diff: BoundedString(COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS),
   fenceLanguage: Schema.optionalKey(BoundedString(64)),
   pullRequest: Schema.optionalKey(PullRequestContextMetadata),
+  issue: Schema.optionalKey(IssueContextMetadata),
+  discussion: Schema.optionalKey(DiscussionContextMetadata),
 }).check(Schema.makeFilter((record) => record.endIndex >= record.startIndex));
 export type ReviewCommentContextRecord = typeof ReviewCommentContextRecord.Type;
-
-export const IssueContextRecord = Schema.Struct({
-  ...recordBase,
-  kind: Schema.Literal("issue"),
-  text: BoundedString(COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS),
-  issue: IssueContextMetadata,
-});
-export type IssueContextRecord = typeof IssueContextRecord.Type;
-
-export const DiscussionContextRecord = Schema.Struct({
-  ...recordBase,
-  kind: Schema.Literal("discussion"),
-  text: BoundedString(COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS),
-  discussion: DiscussionContextMetadata,
-});
-export type DiscussionContextRecord = typeof DiscussionContextRecord.Type;
 
 export const MentionContextRecord = Schema.Struct({
   ...recordBase,
@@ -332,8 +316,6 @@ export const KnownComposerContextRecord = Schema.Union([
   ElementContextRecord,
   PreviewAnnotationContextRecord,
   ReviewCommentContextRecord,
-  IssueContextRecord,
-  DiscussionContextRecord,
   MentionContextRecord,
   SkillContextRecord,
   ThreadContextRecord,
