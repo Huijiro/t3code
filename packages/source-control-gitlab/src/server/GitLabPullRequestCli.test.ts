@@ -2210,6 +2210,38 @@ layer("GitLabPullRequestCli.layer", (it) => {
       }),
     );
   });
+
+  it.effect("returns no issue when a numeric hash-reference lookup is not found", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitLabCli.GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: "/w",
+            cause: new VcsProcessExitError({
+              operation: "GitLabCli.execute",
+              command: "glab",
+              cwd: "/w",
+              exitCode: 1,
+              detail: "404",
+              failureKind: "not-found",
+            }),
+          }),
+        ),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const page = yield* cli.searchHashReferences({
+        cwd: "/w",
+        repository: "acme/web",
+        query: "99",
+        limit: 12,
+      });
+
+      expect(page.items).toEqual([]);
+    }),
+  );
 });
 
 it("asks for a numeric reference's iid besides the recent issues and merge requests", () => {

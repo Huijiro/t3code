@@ -11,7 +11,7 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import {
-  detectComposerPullRequestTrigger,
+  detectComposerHashReferenceTrigger,
   detectComposerPathTrigger,
   detectComposerSkillTrigger,
   isPathWord,
@@ -27,7 +27,7 @@ import {
   type ShortcutMatchContext,
 } from "./keybindings";
 
-export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+export type ComposerTriggerKind = "path" | "hash-reference" | "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "side" | "btw" | "clear";
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 
@@ -325,8 +325,8 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
       rangeEnd: cursor,
     };
   }
-  const pullRequestTrigger = detectComposerPullRequestTrigger(token, cursor);
-  if (pullRequestTrigger) return pullRequestTrigger;
+  const hashReferenceTrigger = detectComposerHashReferenceTrigger(token, cursor);
+  if (hashReferenceTrigger) return hashReferenceTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
   return detectComposerPathTrigger(token, tokenStart, cursor);

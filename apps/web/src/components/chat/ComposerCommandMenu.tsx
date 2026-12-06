@@ -5,8 +5,10 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import {
+  type DiscussionContextMetadata,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type IssueContextMetadata,
   type ProjectEntry,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -17,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import {
   BlocksIcon,
+  CircleDotIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -76,6 +79,20 @@ export type ComposerCommandItem =
       id: string;
       type: "pull-request";
       pullRequest: PullRequestContextMetadata;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "issue";
+      issue: IssueContextMetadata;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "discussion";
+      discussion: DiscussionContextMetadata;
       label: string;
       description: string;
     }
@@ -267,8 +284,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
               {props.isLoading
                 ? props.triggerKind === "skill" || props.triggerKind === "slash-command"
                   ? gt`Searching workspace skills...`
-                  : props.triggerKind === "pull-request"
-                    ? gt`Finding pull request...`
+                  : props.triggerKind === "hash-reference"
+                    ? gt`Finding references...`
                     : gt`Searching workspace files...`
                 : (props.emptyStateText ??
                   (props.triggerKind === "skill"
@@ -367,6 +384,29 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           iconClassName="size-4"
         />
       ) : null}
+      {props.item.type === "issue" ? (
+        <CircleDotIcon
+          role="img"
+          aria-label={
+            props.item.issue.state === "open" ? m(msg("Open issue")) : m(msg("Closed issue"))
+          }
+          className={cn(
+            "size-4 shrink-0",
+            props.item.issue.state === "open" ? "text-success" : "text-secondary-label",
+          )}
+        />
+      ) : null}
+      {props.item.type === "discussion" ? (
+        <MessagesSquareIcon
+          role="img"
+          aria-label={
+            props.item.discussion.state === "open"
+              ? m(msg("Open discussion"))
+              : m(msg("Closed discussion"))
+          }
+          className="size-4 shrink-0 text-secondary-label"
+        />
+      ) : null}
       {pullRequestPresentation ? (
         <pullRequestPresentation.Icon
           role="img"
@@ -417,7 +457,7 @@ export function composerSuggestionOptionId(listId: string, itemId: string): stri
 
 const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   path: msg("Files and folders"),
-  "pull-request": msg("Pull requests"),
+  "hash-reference": msg("References"),
   "slash-command": msg("Commands"),
   skill: msg("Skills"),
 };

@@ -20,7 +20,13 @@ import {
 import { EnvironmentContextChip } from "../EnvironmentContextChip";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { ResponseReplyCard } from "./AssistantCitationChip";
-import { MessageCircleIcon, MousePointerClickIcon, PaintbrushIcon } from "lucide-react";
+import {
+  CircleDotIcon,
+  MessageCircleIcon,
+  MessagesSquareIcon,
+  MousePointerClickIcon,
+  PaintbrushIcon,
+} from "lucide-react";
 import type { ComposerContextId, KnownComposerContextRecord } from "@t3tools/contracts";
 import { buildExpandedImagePreview } from "./ExpandedImagePreview";
 import { WorkspaceEntryIcon, WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
@@ -34,6 +40,8 @@ import {
   UnresolvedChip,
 } from "../contextChipParts";
 import {
+  isDiscussionSummaryContext,
+  isIssueSummaryContext,
   isPullRequestSummaryContext,
   previewAnnotationTargetText,
   pullRequestContextDisplayState,
@@ -297,6 +305,18 @@ function UnavailableUserMessageContextChip(props: UserMessageContextRenderContex
   );
 }
 
+function UserMessageRepoReferenceCard(props: { title: string; meta: string; text: string }) {
+  return (
+    <div className="space-y-1 rounded-lg border border-border/70 bg-background/70 p-3">
+      <div className="text-xs font-medium text-foreground">{props.title}</div>
+      <div className="text-2xs text-muted-foreground">{props.meta}</div>
+      {props.text.length > 0 ? (
+        <div className="wrap-break-word whitespace-pre-wrap text-sm">{props.text}</div>
+      ) : null}
+    </div>
+  );
+}
+
 const userMessageContextPresentationRegistry = createContextPresentationRegistry<
   KnownComposerContextRecord,
   UserMessageContextRenderContext,
@@ -468,10 +488,16 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
           return <UnavailableUserMessageContextChip {...context} />;
         }
         const isPullRequest = isPullRequestSummaryContext(record);
+        const isIssue = isIssueSummaryContext(record);
+        const isDiscussion = isDiscussionSummaryContext(record);
         const label = reviewCommentContextLabel(record, context.m);
         const kindLabel = isPullRequest
           ? pullRequestContextKindLabel(record, context.m)
-          : context.m(msg("Review comment"));
+          : isIssue
+            ? context.m(msg("Issue"))
+            : isDiscussion
+              ? context.m(msg("Discussion"))
+              : context.m(msg("Review comment"));
         const pullRequestState = pullRequestContextDisplayState(record) ?? "unknown";
         if (isPullRequest && record.pullRequest !== undefined) {
           return (
@@ -492,8 +518,26 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                   )
                 : context.m(msg`${{ kind: kindLabel }}, ${{ label }}`)
             }
-            kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
-            icon={isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
+            kind={
+              isPullRequest
+                ? PULL_REQUEST_CHIP_KINDS[pullRequestState]
+                : isIssue
+                  ? "issue"
+                  : isDiscussion
+                    ? "discussion"
+                    : "review-comment"
+            }
+            icon={
+              isPullRequest ? (
+                <PullRequestGlyph.pullRequest />
+              ) : isIssue ? (
+                <CircleDotIcon />
+              ) : isDiscussion ? (
+                <MessagesSquareIcon />
+              ) : (
+                <MessageCircleIcon />
+              )
+            }
             label={label}
             onPreload={preloadUserMessageReviewCommentCard}
           >
@@ -516,6 +560,67 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                 }}
               />
             </Suspense>
+          </UserMessageContextPopover>
+        );
+      },
+    },
+    {
+      kind: "issue",
+      canRender: (record) => record.kind === "issue",
+      render: (record, context) => {
+        if (record.kind !== "issue") return <UnavailableUserMessageContextChip {...context} />;
+        const label = `#${record.issue.number}`;
+        const state =
+          record.issue.state === "open"
+            ? context.m(msg({ context: "issue state" })`Open`)
+            : context.m(msg({ context: "issue state" })`Closed`);
+        return (
+          <UserMessageContextPopover
+            copyMarkdown={context.copyMarkdown}
+            accessibleLabel={context.m(msg`Issue, ${{ label }}, ${{ title: record.issue.title }}`)}
+            kind="issue"
+            icon={<CircleDotIcon />}
+            label={label}
+          >
+            <UserMessageRepoReferenceCard
+              title={record.issue.title}
+              meta={context.m(msg`Issue ${{ label }} · ${{ state }}`)}
+              text={record.text}
+            />
+          </UserMessageContextPopover>
+        );
+      },
+    },
+    {
+      kind: "discussion",
+      canRender: (record) => record.kind === "discussion",
+      render: (record, context) => {
+        if (record.kind !== "discussion") return <UnavailableUserMessageContextChip {...context} />;
+        const label = `#${record.discussion.number}`;
+        const state =
+          record.discussion.state === "open"
+            ? context.m(msg({ context: "discussion state" })`Open`)
+            : context.m(msg({ context: "discussion state" })`Closed`);
+        const category = record.discussion.category;
+        return (
+          <UserMessageContextPopover
+            copyMarkdown={context.copyMarkdown}
+            accessibleLabel={context.m(
+              msg`Discussion, ${{ label }}, ${{ title: record.discussion.title }}`,
+            )}
+            kind="discussion"
+            icon={<MessagesSquareIcon />}
+            label={label}
+          >
+            <UserMessageRepoReferenceCard
+              title={record.discussion.title}
+              meta={
+                category
+                  ? context.m(msg`Discussion ${{ label }} · ${{ state }} · ${{ category }}`)
+                  : context.m(msg`Discussion ${{ label }} · ${{ state }}`)
+              }
+              text={record.text}
+            />
           </UserMessageContextPopover>
         );
       },

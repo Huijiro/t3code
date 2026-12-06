@@ -3,8 +3,10 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import type {
+  DiscussionContextMetadata,
   EnvironmentId,
   EnvironmentMachineKind,
+  IssueContextMetadata,
   PullRequestContextMetadata,
   ScopedThreadRef,
   ServerProviderSkill,
@@ -31,6 +33,20 @@ export type ComposerCommandItem =
       readonly id: string;
       readonly type: "pull-request";
       readonly pullRequest: PullRequestContextMetadata;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "issue";
+      readonly issue: IssueContextMetadata;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "discussion";
+      readonly discussion: DiscussionContextMetadata;
       readonly label: string;
       readonly description: string;
     }
@@ -125,6 +141,10 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
   switch (item.type) {
     case "pull-request":
       return pullRequestStatus(item.pullRequest).icon;
+    case "issue":
+      return "circle.dashed";
+    case "discussion":
+      return "text.bubble";
     case "slash-command":
     case "provider-slash-command":
       return "terminal";
@@ -146,8 +166,8 @@ function groupLabel(
   resolve: MessageResolver,
 ): string | null {
   switch (triggerKind) {
-    case "pull-request":
-      return resolve(msg("Pull requests"));
+    case "hash-reference":
+      return resolve(msg("References"));
     case "slash-command":
       return resolve(msg("Commands"));
     case "skill":
@@ -170,8 +190,8 @@ function emptyText(
     return triggerKind === "path" ? resolve(msg("Searching files…")) : resolve(msg("Loading…"));
   }
   switch (triggerKind) {
-    case "pull-request":
-      return resolve(msg("No matching pull requests."));
+    case "hash-reference":
+      return resolve(msg("No matching references."));
     case "path":
       return resolve(msg("No matching mentions."));
     case "skill":

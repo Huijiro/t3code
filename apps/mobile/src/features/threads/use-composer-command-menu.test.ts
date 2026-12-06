@@ -5,7 +5,9 @@ vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 
 vi.mock("../../state/queries", () => ({
   useComposerPathSearch: () => ({ entries: [], isPending: false }),
-  useComposerPullRequestSearch: () => ({ entries: [], isPending: false, error: null }),
+}));
+vi.mock("../../state/useComposerHashReferenceSearch", () => ({
+  useComposerHashReferenceSearch: () => ({ entries: [], isPending: false, error: null }),
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
   getComposerDraftSnapshot: vi.fn(),
@@ -36,7 +38,7 @@ describe("detectComposerMenuTrigger", () => {
   ])("suppresses triggers inside code in $text", ({ text, cursor, suppressed }) => {
     const trigger = detectComposerMenuTrigger(text, cursor);
     expect(trigger === null).toBe(suppressed);
-    if (!suppressed) expect(trigger).toMatchObject({ kind: "pull-request", query: "4" });
+    if (!suppressed) expect(trigger).toMatchObject({ kind: "hash-reference", query: "4" });
   });
 });
 

@@ -13,6 +13,7 @@ import {
   PullRequestChangeBreakdown,
   PullRequestFilesViewedResult,
   PullRequestLinkedThreadsResult,
+  RepoReferenceSearchResult,
   type EnvironmentId,
   type ProjectId,
   type PullRequestActor,
@@ -1983,6 +1984,12 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         },
       },
     ),
+    searchReferences: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:repo-references:search",
+      persistence: persistQuery(RepoReferenceSearchResult),
+      tag: WS_METHODS.repoReferencesSearch,
+      staleTimeMs: 15_000,
+    }),
     /**
      * Its own query because the listing is quicker without them — measured over twelve
      * repositories, ~4.0s against ~7.1s — so the rows arrive first and their stats a moment

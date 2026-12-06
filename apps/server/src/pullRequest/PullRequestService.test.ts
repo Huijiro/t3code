@@ -3996,3 +3996,103 @@ it.effect(
       assert.strictEqual(summaryReads, readsBeforeV3 + 1);
     }),
 );
+
+it.effect("searchReferences finds an exact PR beside a same-number issue", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [changeRequest(10, "2026-07-10T00:00:00Z")],
+              truncated: false,
+              continues: true,
+            }),
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest(""),
+              number: 7,
+              updatedAt: "2026-07-07T00:00:00Z",
+            }),
+          searchHashReferences: () =>
+            Effect.succeed({
+              items: [
+                {
+                  kind: "issue" as const,
+                  number: 7,
+                  title: "Issue 7",
+                  url: "https://host/issues/7",
+                  state: "open" as const,
+                  updatedAt: "2026-07-08T00:00:00Z",
+                },
+              ],
+            }),
+        }),
+      ],
+    });
+    const result = yield* service.searchReferences({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      query: "7",
+      limit: 12,
+    });
+    assert.deepStrictEqual(
+      result.entries.map((entry) => ({ kind: entry.kind, number: entry.number })),
+      [
+        { kind: "issue", number: 7 },
+        { kind: "pull-request", number: 7 },
+      ],
+    );
+    assert.deepStrictEqual(result.errors, []);
+  }),
+);
+
+it.effect("searchReferences keeps other kinds when PR reads fail and #N is not a PR", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () => Effect.fail(requestFailed),
+          getChangeRequest: () =>
+            Effect.fail(
+              new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation: "getChangeRequest",
+                reason: "not-found",
+                detail: "No PR",
+              }),
+            ),
+          searchHashReferences: () =>
+            Effect.succeed({
+              items: [
+                {
+                  kind: "discussion" as const,
+                  number: 3,
+                  title: "Discussion 3",
+                  url: "https://host/discussions/3",
+                  state: "open" as const,
+                  updatedAt: "2026-07-03T00:00:00Z",
+                },
+              ],
+            }),
+        }),
+      ],
+    });
+    const result = yield* service.searchReferences({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      query: "3",
+      limit: 12,
+    });
+    assert.deepStrictEqual(
+      result.entries.map((entry) => ({ kind: entry.kind, number: entry.number })),
+      [{ kind: "discussion", number: 3 }],
+    );
+    assert.deepStrictEqual(
+      result.errors.map((error) => error.message),
+      ["HTTP 404"],
+    );
+  }),
+);

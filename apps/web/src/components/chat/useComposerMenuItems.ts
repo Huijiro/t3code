@@ -1,8 +1,5 @@
 import { useGT, useMessages } from "gt-react";
-import {
-  legacyThreadPullRequestKey,
-  threadPullRequestKeyOf,
-} from "@t3tools/client-runtime/thread-pull-requests";
+import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
@@ -15,7 +12,7 @@ import type {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  PullRequestListInput,
+  RepoReferenceSearchInput,
   ServerProvider,
   ThreadId,
   ThreadPullRequestLink,
@@ -38,17 +35,9 @@ import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
-import {
-  pullRequestEnvironment,
-  usePullRequestList,
-  type EnvironmentQueryTarget,
-} from "~/state/pullRequests";
+import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { useComposerPathSearch, useDebouncedValue, useThreadSearch } from "~/state/queries";
-import {
-  matchesPullRequestQuery,
-  rankPullRequestMatches,
-} from "../pullRequest/pullRequestList.logic";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
@@ -58,10 +47,12 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerSlashCommandSearch";
 
-const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
-const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
-const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
-  [];
+const COMPOSER_HASH_REFERENCE_RESULT_LIMIT = 12;
+
+// An issue and a pull request can share a number.
+const repoReferenceKeyOf = (
+  entry: Parameters<typeof threadPullRequestKeyOf>[0] & { readonly kind: string },
+) => `${entry.kind}:${threadPullRequestKeyOf(entry)}`;
 
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
@@ -114,17 +105,17 @@ export function useComposerMenuItems({
   const [now] = useState(() => Date.now());
   const composerTriggerKind = composerTrigger?.kind ?? null;
   const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
-  const pullRequestTriggerQuery =
-    composerTrigger?.kind === "pull-request" ? composerTrigger.query : "";
-  const pullRequestTextQuery =
-    composerTriggerKind === "pull-request" &&
-    pullRequestTriggerQuery.length > 0 &&
-    !/^\d+$/u.test(pullRequestTriggerQuery)
-      ? pullRequestTriggerQuery
+  const hashReferenceTriggerQuery =
+    composerTrigger?.kind === "hash-reference" ? composerTrigger.query : "";
+  const hashReferenceTextQuery =
+    composerTriggerKind === "hash-reference" &&
+    hashReferenceTriggerQuery.length > 0 &&
+    !/^\d+$/u.test(hashReferenceTriggerQuery)
+      ? hashReferenceTriggerQuery
       : null;
-  const debouncedPullRequestTextQuery = useDebouncedValue(pullRequestTextQuery, 180);
-  const settledPullRequestTextQuery =
-    pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
+  const debouncedHashReferenceTextQuery = useDebouncedValue(hashReferenceTextQuery, 180);
+  const settledHashReferenceTextQuery =
+    hashReferenceTextQuery === debouncedHashReferenceTextQuery ? hashReferenceTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
@@ -152,63 +143,49 @@ export function useComposerMenuItems({
     messages,
   );
 
-  const pullRequestListTargets =
-    composerTriggerKind !== "pull-request" ||
-    pullRequestProjectId === null ||
-    (pullRequestTextQuery !== null && settledPullRequestTextQuery === null)
-      ? EMPTY_PULL_REQUEST_LIST_TARGETS
-      : [
-          {
-            environmentId,
-            input: {
-              state: "all" as const,
-              projectId: pullRequestProjectId,
-              limit: COMPOSER_PULL_REQUEST_LIST_LIMIT,
-              ...(settledPullRequestTextQuery === null
-                ? {}
-                : { query: settledPullRequestTextQuery }),
-            },
-          },
-        ];
-  const pullRequestLookup = usePullRequestList(pullRequestListTargets);
-  const pullRequestTriggerNumber = (() => {
-    if (composerTrigger?.kind !== "pull-request" || composerTrigger.query.length === 0) {
+  const hashReferenceNumber = (() => {
+    if (composerTrigger?.kind !== "hash-reference" || composerTrigger.query.length === 0) {
       return null;
     }
     const number = Number(composerTrigger.query);
     return Number.isSafeInteger(number) && number > 0 ? number : null;
   })();
-  const debouncedPullRequestNumber = useDebouncedValue(pullRequestTriggerNumber, 180);
-  const settledPullRequestNumber =
-    pullRequestTriggerNumber === debouncedPullRequestNumber ? pullRequestTriggerNumber : null;
-  const recentHasExactPullRequest =
-    settledPullRequestNumber !== null &&
-    pullRequestLookup.data?.entries.some(
-      (entry) =>
-        entry.projectId === pullRequestProjectId &&
-        entry.repository.trim().toLowerCase() === pullRequestRepository?.trim().toLowerCase() &&
-        entry.number === settledPullRequestNumber,
-    ) === true;
-  const exactPullRequestLookup = useEnvironmentQuery(
-    settledPullRequestNumber === null ||
-      pullRequestProjectId === null ||
-      pullRequestRepository === null ||
-      recentHasExactPullRequest
+  const debouncedHashReferenceNumber = useDebouncedValue(hashReferenceNumber, 180);
+  const settledHashReferenceNumber =
+    hashReferenceNumber === debouncedHashReferenceNumber ? hashReferenceNumber : null;
+
+  const hashReferenceSearchInput: RepoReferenceSearchInput | null =
+    composerTriggerKind !== "hash-reference" ||
+    pullRequestProjectId === null ||
+    pullRequestRepository === null ||
+    (hashReferenceTextQuery !== null && settledHashReferenceTextQuery === null) ||
+    (hashReferenceNumber !== null && settledHashReferenceNumber === null)
       ? null
-      : pullRequestEnvironment.detail({
+      : {
+          projectId: pullRequestProjectId,
+          repository: pullRequestRepository,
+          limit: COMPOSER_HASH_REFERENCE_RESULT_LIMIT,
+          ...(settledHashReferenceTextQuery !== null
+            ? { query: settledHashReferenceTextQuery }
+            : settledHashReferenceNumber !== null
+              ? { query: String(settledHashReferenceNumber) }
+              : {}),
+        };
+  const hashReferenceLookup = useEnvironmentQuery(
+    hashReferenceSearchInput === null
+      ? null
+      : pullRequestEnvironment.searchReferences({
           environmentId,
-          input: {
-            projectId: pullRequestProjectId,
-            repository: pullRequestRepository,
-            number: settledPullRequestNumber,
-          },
+          input: hashReferenceSearchInput,
         }),
   );
 
   const linkedPullRequests =
     pullRequestProjectId === null
       ? []
-      : composerPullRequestsFromLinks(threadPullRequests ?? [], pullRequestProjectId);
+      : composerPullRequestsFromLinks(threadPullRequests ?? [], pullRequestProjectId).map(
+          (entry) => ({ ...entry, kind: "pull-request" as const }),
+        );
 
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
@@ -356,73 +333,85 @@ export function useComposerMenuItems({
       }));
     }
     if (
-      composerTrigger.kind === "pull-request" &&
+      composerTrigger.kind === "hash-reference" &&
       pullRequestProjectId !== null &&
       pullRequestRepository !== null
     ) {
-      const exactPullRequest =
-        exactPullRequestLookup.data?.number === pullRequestTriggerNumber
-          ? [
-              {
-                ...exactPullRequestLookup.data,
-                // Only the host: the URL's full repository path would not match the project's selector.
-                host: legacyThreadPullRequestKey(exactPullRequestLookup.data).host,
-              },
-            ]
-          : [];
+      const entries = hashReferenceLookup.data?.entries ?? [];
       const matches = /^\d*$/u.test(composerTrigger.query)
         ? filterComposerPullRequestMatches({
-            keyOf: threadPullRequestKeyOf,
-            entries: [...exactPullRequest, ...(pullRequestLookup.data?.entries ?? [])],
+            keyOf: repoReferenceKeyOf,
+            entries,
             linked: linkedPullRequests,
             projectId: pullRequestProjectId,
             repository: pullRequestRepository,
             query: composerTrigger.query,
-            limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
+            limit: COMPOSER_HASH_REFERENCE_RESULT_LIMIT,
           })
         : withLinkedComposerPullRequestsFirst({
-            keyOf: threadPullRequestKeyOf,
-            matches: rankPullRequestMatches(
-              (pullRequestLookup.data?.entries ?? []).filter((entry) => {
-                if (
-                  entry.projectId !== pullRequestProjectId ||
-                  entry.repository.trim().toLowerCase() !==
-                    pullRequestRepository.trim().toLowerCase()
-                ) {
-                  return false;
-                }
-                const provider = pullRequestLookup.data?.providers.find(
-                  (candidate) => candidate.host === entry.host,
-                );
-                return (
-                  provider?.searchesOnHost === true ||
-                  matchesPullRequestQuery(entry, composerTrigger.query)
-                );
-              }),
-              composerTrigger.query,
-            ),
+            keyOf: repoReferenceKeyOf,
+            matches: entries,
             linked: linkedPullRequests,
             query: composerTrigger.query,
-            limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
+            limit: COMPOSER_HASH_REFERENCE_RESULT_LIMIT,
           });
-      return matches.map((pullRequest) => ({
-        id: `pull-request:${pullRequest.projectId}:${threadPullRequestKeyOf(pullRequest)}`,
-        type: "pull-request",
-        pullRequest: {
-          number: pullRequest.number,
-          title: pullRequest.title,
-          url: pullRequest.url,
-          headBranch: pullRequest.headBranch,
-          baseBranch: pullRequest.baseBranch,
-          state: pullRequest.state,
-          isDraft: pullRequest.isDraft,
-        },
-        label: `#${pullRequest.number}`,
-        description:
-          pullRequest.repository.trim().toLowerCase() === pullRequestRepository.trim().toLowerCase()
-            ? pullRequest.title
-            : `${pullRequest.repository} · ${pullRequest.title}`,
-      }));
+      return matches.flatMap((entry): ComposerCommandItem[] => {
+        const label = `#${entry.number}`;
+        const description =
+          entry.repository.trim().toLowerCase() === pullRequestRepository.trim().toLowerCase()
+            ? entry.title
+            : `${entry.repository} · ${entry.title}`;
+        if (entry.kind === "pull-request") {
+          return [
+            {
+              id: `pull-request:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
+              type: "pull-request",
+              pullRequest: {
+                number: entry.number,
+                title: entry.title,
+                url: entry.url,
+                headBranch: entry.headBranch,
+                baseBranch: entry.baseBranch,
+                state: entry.state,
+                isDraft: entry.isDraft,
+              },
+              label,
+              description,
+            },
+          ];
+        }
+        if (entry.kind === "issue") {
+          return [
+            {
+              id: `issue:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
+              type: "issue",
+              issue: {
+                number: entry.number,
+                title: entry.title,
+                url: entry.url,
+                state: entry.state,
+              },
+              label,
+              description,
+            },
+          ];
+        }
+        return [
+          {
+            id: `discussion:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
+            type: "discussion",
+            discussion: {
+              number: entry.number,
+              title: entry.title,
+              url: entry.url,
+              state: entry.state,
+              ...(entry.category === undefined ? {} : { category: entry.category }),
+            },
+            label,
+            description,
+          },
+        ];
+      });
     }
     return [];
   })();
@@ -430,30 +419,29 @@ export function useComposerMenuItems({
     (composerTriggerKind === "path" && workspaceEntries.isPending) ||
     ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
       workspaceSkillsScanning) ||
-    (composerTriggerKind === "pull-request" &&
+    (composerTriggerKind === "hash-reference" &&
       pullRequestProjectId !== null &&
       pullRequestRepository !== null &&
-      (pullRequestLookup.isPending ||
-        pullRequestTextQuery !== debouncedPullRequestTextQuery ||
-        pullRequestTriggerNumber !== debouncedPullRequestNumber ||
-        exactPullRequestLookup.isPending));
+      (hashReferenceLookup.isPending ||
+        hashReferenceTextQuery !== debouncedHashReferenceTextQuery ||
+        hashReferenceNumber !== debouncedHashReferenceNumber));
   const emptyState = (() => {
     if (composerTriggerKind === "skill") {
       return gt`No skills found. Try / to browse provider commands.`;
     }
-    if (composerTriggerKind === "pull-request") {
+    if (composerTriggerKind === "hash-reference") {
       if (pullRequestProjectId === null || pullRequestRepository === null) {
-        return gt`Pull requests are not available for this project.`;
+        return gt`References are not available for this project.`;
       }
       if (
-        pullRequestLookup.error !== null ||
-        pullRequestLookup.data?.errors.some((error) => error.projectId === pullRequestProjectId)
+        hashReferenceLookup.error !== null ||
+        (hashReferenceLookup.data?.errors.length ?? 0) > 0
       ) {
-        return gt`Pull requests could not be read for this project.`;
+        return gt`References could not be read for this project.`;
       }
       return composerTrigger?.query
-        ? gt`No pull request matches ${{ query: composerTrigger.query }}.`
-        : gt`No pull requests found in this repository.`;
+        ? gt`No reference matches ${{ query: composerTrigger.query }}.`
+        : gt`No references found in this repository.`;
     }
     return composerTriggerKind === "path"
       ? gt`No matching files or folders.`

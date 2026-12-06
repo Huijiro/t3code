@@ -1,7 +1,7 @@
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
-export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+export type ComposerTriggerKind = "path" | "hash-reference" | "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "plan" | "default";
 
 export interface ComposerTrigger {
@@ -106,13 +106,13 @@ function isLineReferenceQuery(query: string): boolean {
   return /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u.test(query);
 }
 
-export function detectComposerPullRequestTrigger(token: string, cursor: number) {
+export function detectComposerHashReferenceTrigger(token: string, cursor: number) {
   if (/^[@\p{Sc}]/u.test(token)) return null;
   const match = /(?:^|\p{Ps})#([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)?$/u.exec(token);
   if (!match) return null;
   const query = match[1] ?? "";
   return {
-    kind: "pull-request" as const,
+    kind: "hash-reference" as const,
     query,
     rangeStart: cursor - query.length - 1,
     rangeEnd: cursor,
@@ -181,8 +181,8 @@ export function detectComposerTrigger(
       rangeEnd: cursor,
     };
   }
-  const pullRequestTrigger = detectComposerPullRequestTrigger(token, cursor);
-  if (pullRequestTrigger) return pullRequestTrigger;
+  const hashReferenceTrigger = detectComposerHashReferenceTrigger(token, cursor);
+  if (hashReferenceTrigger) return hashReferenceTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
   return detectComposerPathTrigger(token, tokenStart, cursor);

@@ -598,6 +598,16 @@ export const make = Effect.gen(function* () {
           sigil: input.sigil,
         })
         .pipe(Effect.mapError(fail("searchRepositoryReferences"))),
+    searchHashReferences: (input) =>
+      cli
+        .searchHashReferences({
+          cwd: input.cwd,
+          host: input.host,
+          repository: input.repository,
+          query: input.query,
+          limit: input.limit,
+        })
+        .pipe(Effect.mapError(fail("searchHashReferences"))),
 
     setReviewerRequest: writing((input) =>
       cli

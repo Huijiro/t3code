@@ -13,7 +13,12 @@ import type {
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { videoMimeType } from "@t3tools/shared/video";
-import { MessageCircleIcon, MousePointerClickIcon } from "lucide-react";
+import {
+  CircleDotIcon,
+  MessageCircleIcon,
+  MessagesSquareIcon,
+  MousePointerClickIcon,
+} from "lucide-react";
 import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
@@ -30,6 +35,8 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import {
   fileContextReference,
   imageContextReference,
+  isDiscussionSummaryContext,
+  isIssueSummaryContext,
   isPullRequestSummaryContext,
   previewAnnotationContextId,
   previewAnnotationContextLabel,
@@ -340,18 +347,33 @@ function PullRequestContextChip(props: { record: ReviewCommentContext; kind: Con
 function ReviewCommentContextChip(props: {
   record: ReviewCommentContext;
   isPullRequest: boolean;
+  referenceKind?: "issue" | "discussion" | undefined;
   detailsMode: ContextPresentationCapability["details"];
   kind: ContextChipKind;
 }) {
   const messages = useMessages();
   return (
     <ContextChip
-      icon={props.isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
+      icon={
+        props.isPullRequest ? (
+          <PullRequestGlyph.pullRequest />
+        ) : props.referenceKind === "issue" ? (
+          <CircleDotIcon />
+        ) : props.referenceKind === "discussion" ? (
+          <MessagesSquareIcon />
+        ) : (
+          <MessageCircleIcon />
+        )
+      }
       label={reviewCommentContextLabel(props.record, messages)}
       kindLabel={
         props.isPullRequest
           ? pullRequestContextKindLabel(props.record, messages)
-          : msg("Review comment")
+          : props.referenceKind === "issue"
+            ? msg("Issue")
+            : props.referenceKind === "discussion"
+              ? msg("Discussion")
+              : msg("Review comment")
       }
       details={<ComposerReviewCommentDetails comment={props.record} />}
       detailsMode={props.detailsMode}
@@ -597,6 +619,8 @@ const composerContextPresentationRegistry = createContextPresentationRegistry<
           return <UnresolvedContextChip label={context.label} />;
         }
         const isPullRequest = isPullRequestSummaryContext(entry.record);
+        const isIssue = isIssueSummaryContext(entry.record);
+        const isDiscussion = isDiscussionSummaryContext(entry.record);
         const pullRequestState = pullRequestContextDisplayState(entry.record) ?? "unknown";
         if (isPullRequest && entry.record.pullRequest !== undefined) {
           return (
@@ -610,8 +634,17 @@ const composerContextPresentationRegistry = createContextPresentationRegistry<
           <ReviewCommentContextChip
             record={entry.record}
             isPullRequest={isPullRequest}
+            referenceKind={isIssue ? "issue" : isDiscussion ? "discussion" : undefined}
             detailsMode={definition.capabilities.details}
-            kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
+            kind={
+              isPullRequest
+                ? PULL_REQUEST_CHIP_KINDS[pullRequestState]
+                : isIssue
+                  ? "issue"
+                  : isDiscussion
+                    ? "discussion"
+                    : "review-comment"
+            }
           />
         );
       },

@@ -14177,5 +14177,12 @@
   "8b02d3cdb4d6ac64": "Starte T3 Code dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
   "c582e63ceef6b938": "Gate-Skript (optional)",
   "88ce790ab2ad728f": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
-  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet."
+  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
+  "926e7b91c75f13d4": "References",
+  "5ed0ea95933db243": "No matching references.",
+  "78f146955e22a7d7": "open",
+  "023c7ab8745390e6": "closed",
+  "915fc876df6321bf": "open",
+  "cf4a220b9d80c0dd": "closed",
+  "71f63ba55f7ce605": "References are unavailable for this project."
 }

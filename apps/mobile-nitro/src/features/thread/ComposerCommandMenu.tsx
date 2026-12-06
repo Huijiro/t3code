@@ -610,7 +610,7 @@ function groupLabel(
       return items.every((item) => item.type === "path")
         ? resolve(msg("Files"))
         : resolve(msg("Mentions"));
-    case "pull-request":
+    case "hash-reference":
       return resolve(msg("Pull requests"));
   }
 }
@@ -710,7 +710,7 @@ function MenuPopover(props: {
     trigger.kind === "path" ? trigger.query : null,
   );
   const threadShell = useAtomValue(
-    trigger.kind === "pull-request"
+    trigger.kind === "hash-reference"
       ? environmentThreadShells.threadShellAtom(props.threadRef)
       : NO_SHELL,
   );
@@ -719,7 +719,7 @@ function MenuPopover(props: {
     projectId: props.projectId,
     repository: props.repository,
     links: threadShell?.pullRequests ?? [],
-    query: trigger.kind === "pull-request" ? trigger.query : null,
+    query: trigger.kind === "hash-reference" ? trigger.query : null,
   });
   // Thread mentions rank by recency as of when the menu opened.
   const [now] = useState(() => Date.now());
@@ -768,7 +768,7 @@ function MenuPopover(props: {
         })
       : trigger.kind === "skill"
         ? skillItems(trigger, props.provider, props.cwd)
-        : trigger.kind === "pull-request"
+        : trigger.kind === "hash-reference"
           ? pullRequestSearch.entries.map((entry): CommandItem => ({
               id: `pr:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
               type: "pull-request",
@@ -828,7 +828,7 @@ function MenuPopover(props: {
               }),
             ];
   const pullRequestNotice =
-    trigger.kind !== "pull-request" || items.length > 0
+    trigger.kind !== "hash-reference" || items.length > 0
       ? null
       : props.projectId === null || props.repository === null
         ? m(msg("Pull requests are unavailable for this project."))
