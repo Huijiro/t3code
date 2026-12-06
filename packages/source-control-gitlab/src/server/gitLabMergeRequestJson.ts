@@ -28,6 +28,7 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import type {
   ProviderCheck,
   ProviderChangeRequestWatchFingerprint,
+  ProviderReferenceCandidate,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 /** Unknown pipeline or merge status values must not fail the whole payload. */
@@ -746,6 +747,8 @@ const RawReferenceSchema = Schema.Struct({
   iid: Schema.Number,
   title: Schema.String,
   state: Schema.String,
+  web_url: Schema.String,
+  updated_at: Schema.String,
 });
 const decodeReferenceEntry = Schema.decodeUnknownExit(RawReferenceSchema);
 
@@ -754,12 +757,12 @@ export function decodeReferenceCandidatesJson(
   raw: string,
   kind: PullRequestReferenceCandidate["kind"],
 ): Result.Result<
-  { readonly items: ReadonlyArray<PullRequestReferenceCandidate>; readonly rawCount: number },
+  { readonly items: ReadonlyArray<ProviderReferenceCandidate>; readonly rawCount: number },
   DecodeFailure
 > {
   const decoded = decodeUnknownList(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  const items: PullRequestReferenceCandidate[] = [];
+  const items: ProviderReferenceCandidate[] = [];
   for (const entry of decoded.success) {
     const reference = decodeReferenceEntry(entry);
     if (Exit.isFailure(reference) || !Number.isInteger(reference.value.iid)) continue;
@@ -770,6 +773,8 @@ export function decodeReferenceCandidatesJson(
       kind,
       number: iid,
       title,
+      url: reference.value.web_url,
+      updatedAt: reference.value.updated_at,
       state: state === "merged" ? "merged" : state === "opened" ? "open" : "closed",
     });
   }

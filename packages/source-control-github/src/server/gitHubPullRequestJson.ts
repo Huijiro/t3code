@@ -7,7 +7,6 @@ import { GraphQL } from "effect/graphql";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
-  PullRequestReferenceCandidate,
   PullRequestPreview,
   PullRequestCheck,
   PullRequestCheckStatus,
@@ -42,7 +41,10 @@ import {
   dedupeChecks,
   rollupCheckStatuses,
 } from "@t3tools/source-control-core/server/pullRequestChecks";
-import type { ProviderChangeRequestSummary } from "@t3tools/source-control-core/server/PullRequestProvider";
+import type {
+  ProviderChangeRequestSummary,
+  ProviderReferenceCandidate,
+} from "@t3tools/source-control-core/server/PullRequestProvider";
 
 import type * as GitHubSchema from "../../schema/github.graphql.ts";
 import type {
@@ -1764,13 +1766,15 @@ type ReferenceNode =
   | ReferenceCandidate
   | NonNullable<NonNullable<RepositoryReferences.Result["search"]["nodes"]>[number]>;
 
-function toReferenceCandidate(node: ReferenceNode): PullRequestReferenceCandidate | null {
+function toReferenceCandidate(node: ReferenceNode): ProviderReferenceCandidate | null {
   if (node.__typename === "Issue") {
     return {
       reference: `#${node.number}`,
       kind: "issue",
       number: node.number,
       title: node.title,
+      url: node.url,
+      updatedAt: node.updatedAt,
       state: node.issueState === "OPEN" ? "open" : "closed",
     };
   }
@@ -1780,6 +1784,8 @@ function toReferenceCandidate(node: ReferenceNode): PullRequestReferenceCandidat
       kind: "change-request",
       number: node.number,
       title: node.title,
+      url: node.url,
+      updatedAt: node.updatedAt,
       state:
         node.pullRequestState === "OPEN"
           ? "open"
@@ -1792,7 +1798,7 @@ function toReferenceCandidate(node: ReferenceNode): PullRequestReferenceCandidat
 }
 
 export function toRepositoryReferences(result: RepositoryReferences.Result): {
-  readonly items: ReadonlyArray<PullRequestReferenceCandidate>;
+  readonly items: ReadonlyArray<ProviderReferenceCandidate>;
   readonly truncated: boolean;
 } {
   const exact = result.repository?.issueOrPullRequest;

@@ -95,6 +95,10 @@ export const Issue = Schema.Struct({
   number: Shared.Int,
   /** Identifies the issue title. */
   title: Schema.String,
+  /** The HTTP URL for this issue */
+  url: Shared.URI,
+  /** Identifies the date and time when the object was last updated. */
+  updatedAt: Shared.DateTime,
   /** Identifies the state of the issue. */
   issueState: GraphQL.enumLiterals(Shared.IssueState.literals)
 })
@@ -107,6 +111,10 @@ export const ReferenceCandidatePullRequest = Schema.Struct({
   number: Shared.Int,
   /** Identifies the pull request title. */
   title: Schema.String,
+  /** The HTTP URL for this pull request. */
+  url: Shared.URI,
+  /** Identifies the date and time when the object was last updated. */
+  updatedAt: Shared.DateTime,
   /** Identifies the state of the pull request. */
   pullRequestState: GraphQL.enumLiterals(Shared.PullRequestState.literals)
 })
@@ -1463,7 +1471,7 @@ export const RepositoryReferences = GraphQL.query("RepositoryReferences", {
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", ")@include(if:$", "exact", "){issueOrPullRequest(number:$", "number", "){__typename...ReferenceCandidate}}"] }
     ],
     fragments: [
-      { name: "ReferenceCandidate", body: ["on IssueOrPullRequest{__typename...on Issue{number title issueState:state}...on PullRequest{number title pullRequestState:state}}"] }
+      { name: "ReferenceCandidate", body: ["on IssueOrPullRequest{__typename...on Issue{number title url updatedAt issueState:state}...on PullRequest{number title url updatedAt pullRequestState:state}}"] }
     ]
   },
   variables: {

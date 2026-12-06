@@ -442,17 +442,6 @@ export const make = Effect.gen(function* () {
           })),
         ),
 
-    searchHashReferences: (input) =>
-      cli
-        .searchHashReferences({
-          cwd: input.cwd,
-          host: input.host,
-          repository: input.repository,
-          query: input.query,
-          limit: input.limit,
-        })
-        .pipe(Effect.mapError(fail("searchHashReferences"))),
-
     listChangeRequestsAcross: (input) =>
       cli
         .searchPullRequests({
@@ -732,6 +721,9 @@ export const make = Effect.gen(function* () {
       cli
         .searchRepositoryReferences(input)
         .pipe(Effect.mapError(fail("searchRepositoryReferences"))),
+
+    searchDiscussions: (input) =>
+      cli.searchDiscussions(input).pipe(Effect.mapError(fail("searchDiscussions"))),
 
     setLabels: (input) =>
       cli

@@ -1162,20 +1162,65 @@ describe("repository references", () => {
       search: {
         pageInfo: { hasNextPage: true },
         nodes: [
-          { __typename: "PullRequest", number: 3, title: "Merged", pullRequestState: "MERGED" },
-          { __typename: "Issue", number: 2, title: "Closed", issueState: "CLOSED" },
+          {
+            __typename: "PullRequest",
+            number: 3,
+            title: "Merged",
+            url: "https://github.com/o/r/pull/3",
+            updatedAt: "2026-01-03T00:00:00Z",
+            pullRequestState: "MERGED",
+          },
+          {
+            __typename: "Issue",
+            number: 2,
+            title: "Closed",
+            url: "https://github.com/o/r/issues/2",
+            updatedAt: "2026-01-02T00:00:00Z",
+            issueState: "CLOSED",
+          },
           null,
         ],
       },
       repository: {
-        issueOrPullRequest: { __typename: "Issue", number: 1, title: "Exact", issueState: "OPEN" },
+        issueOrPullRequest: {
+          __typename: "Issue",
+          number: 1,
+          title: "Exact",
+          url: "https://github.com/o/r/issues/1",
+          updatedAt: "2026-01-01T00:00:00Z",
+          issueState: "OPEN",
+        },
       },
     });
     expect(result).toEqual({
       items: [
-        { reference: "#1", kind: "issue", number: 1, title: "Exact", state: "open" },
-        { reference: "#3", kind: "change-request", number: 3, title: "Merged", state: "merged" },
-        { reference: "#2", kind: "issue", number: 2, title: "Closed", state: "closed" },
+        {
+          reference: "#1",
+          kind: "issue",
+          number: 1,
+          title: "Exact",
+          url: "https://github.com/o/r/issues/1",
+          updatedAt: "2026-01-01T00:00:00Z",
+          state: "open",
+        },
+        {
+          reference: "#3",
+          kind: "change-request",
+          number: 3,
+          title: "Merged",
+          url: "https://github.com/o/r/pull/3",
+          updatedAt: "2026-01-03T00:00:00Z",
+          state: "merged",
+        },
+        {
+          reference: "#2",
+          kind: "issue",
+          number: 2,
+          title: "Closed",
+          url: "https://github.com/o/r/issues/2",
+          updatedAt: "2026-01-02T00:00:00Z",
+          state: "closed",
+        },
       ],
       truncated: true,
     });

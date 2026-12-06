@@ -102,6 +102,7 @@ import {
   type ProviderCheckRerun,
   type ProviderDiffFilePaths,
   type ProviderFilterOptionPage,
+  type ProviderReferenceCandidate,
   type ProviderListCursor,
   type ProviderChangeRequestSummary,
   type ProviderChangeRequestWatchFingerprint,
@@ -626,11 +627,6 @@ function withRateLimitBackoff(
       ? {}
       : { withVerifiedCredential: api.withVerifiedCredential }),
     listChangeRequests: wrap("listChangeRequests", api.listChangeRequests),
-    ...(api.searchHashReferences === undefined
-      ? {}
-      : {
-          searchHashReferences: interactive("searchHashReferences", api.searchHashReferences),
-        }),
     ...(api.listChangeRequestsAcross === undefined
       ? {}
       : {
@@ -739,6 +735,9 @@ function withRateLimitBackoff(
             api.searchRepositoryReferences,
           ),
         }),
+    ...(api.searchDiscussions === undefined
+      ? {}
+      : { searchDiscussions: interactive("searchDiscussions", api.searchDiscussions) }),
     replyToThread: interactive("replyToThread", api.replyToThread),
     setReaction: interactive("setReaction", api.setReaction),
     setThreadResolution: interactive("setThreadResolution", api.setThreadResolution),
@@ -3101,7 +3100,7 @@ export const make = Effect.gen(function* () {
       return { labels: items, authors: [], references: [], truncated };
     }
     if (input.kind === "references") {
-      const pages = yield* gather<PullRequestReferenceCandidate>((project) =>
+      const pages = yield* gather<ProviderReferenceCandidate>((project) =>
         project.api.searchRepositoryReferences?.({ ...refOf(project), sigil: input.sigil }),
       );
       const { items, truncated } = rankFilterOptions(pages, {
@@ -3110,7 +3109,16 @@ export const make = Effect.gen(function* () {
         textsOf: (candidate) => [String(candidate.number), candidate.title],
         hostOrder: true,
       });
-      return { labels: [], authors: [], references: items, truncated };
+      const references = items.map(
+        ({ reference, kind, number, title, state }): PullRequestReferenceCandidate => ({
+          reference,
+          kind,
+          number,
+          title,
+          state,
+        }),
+      );
+      return { labels: [], authors: [], references, truncated };
     }
     const pages = yield* gather<PullRequestActor>((project) =>
       project.api.searchRepositoryAuthors?.(refOf(project)),
@@ -4958,131 +4966,124 @@ export const make = Effect.gen(function* () {
         ? Number(query)
         : null;
 
+    const ref = {
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+    };
+    const textQuery = query.length === 0 ? {} : { query };
     const providerErrorMessage = (error: unknown, fallback: string) =>
       isPullRequestProviderError(error) ? error.detail : fallback;
-
-    const listedPullRequests = yield* project.api
-      .listChangeRequests({
-        cwd: project.project.workspaceRoot,
-        repository: project.repository,
-        host: project.host,
-        state: "all",
-        involvement: "all",
-        viewer,
-        limit: Math.max(limit, number === null ? limit : 1),
-        ...(query.length === 0 || number !== null ? {} : { query }),
-      })
-      .pipe(
-        Effect.map((page) => ({
-          items: page.items,
-          error: null as string | null,
-        })),
+    // A failed read reports why and leaves the other kinds standing.
+    const settle = <A, E>(
+      read: Effect.Effect<ReadonlyArray<A>, E>,
+      fallback: string,
+    ): Effect.Effect<{ readonly items: ReadonlyArray<A>; readonly error: string | null }> =>
+      read.pipe(
+        Effect.map((items) => ({ items, error: null })),
         Effect.catch((error) =>
-          Effect.succeed({
-            items: [] as ReadonlyArray<ProviderChangeRequest>,
-            error: providerErrorMessage(error, "Pull requests could not be read."),
-          }),
+          Effect.succeed({ items: [], error: providerErrorMessage(error, fallback) }),
         ),
       );
 
-    const exactPullRequestMissing =
-      number !== null && !listedPullRequests.items.some((item) => item.number === number);
-    const exactPullRequest = exactPullRequestMissing
-      ? yield* project.api
-          .getChangeRequest({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            number,
+    const pullRequestReads = Effect.gen(function* () {
+      const listed = yield* settle(
+        project.api
+          .listChangeRequests({
+            ...ref,
+            state: "all",
+            involvement: "all",
+            viewer,
+            limit: Math.max(limit, number === null ? limit : 1),
+            ...(number === null ? textQuery : {}),
           })
-          .pipe(
-            Effect.map((item) => ({
-              items: [item] as const,
-              error: null as string | null,
-            })),
-            Effect.catch((error) =>
-              Effect.succeed({
-                items: [] as const,
-                // Missing is expected when `#N` is an issue or discussion, not a PR.
-                error:
-                  isPullRequestProviderError(error) && error.reason === "not-found"
-                    ? null
-                    : providerErrorMessage(error, "Pull request could not be read."),
-              }),
-            ),
-          )
-      : { items: [] as const, error: null as string | null };
+          .pipe(Effect.map((page) => page.items)),
+        "Pull requests could not be read.",
+      );
+      if (number === null || listed.items.some((item) => item.number === number)) {
+        return [listed];
+      }
+      const exact = yield* settle(
+        project.api.getChangeRequest({ ...ref, number }).pipe(
+          Effect.map((item) => [item]),
+          // Missing is expected when `#N` is an issue or discussion, not a PR.
+          Effect.catchIf(
+            (error) => isPullRequestProviderError(error) && error.reason === "not-found",
+            () => Effect.succeed([]),
+          ),
+        ),
+        "Pull request could not be read.",
+      );
+      return [exact, listed];
+    });
 
-    const hashPage =
-      project.api.searchHashReferences === undefined
-        ? { items: [] as const, error: null as string | null }
-        : yield* project.api
-            .searchHashReferences({
-              cwd: project.project.workspaceRoot,
-              repository: project.repository,
-              host: project.host,
-              limit,
-              ...(query.length === 0 ? {} : { query }),
-            })
-            .pipe(
-              Effect.map((page) => ({ items: page.items, error: null as string | null })),
-              Effect.catch((error) =>
-                Effect.succeed({
-                  items: [] as const,
-                  error: providerErrorMessage(error, "References could not be read."),
-                }),
-              ),
-            );
+    const searchIssues = project.api.searchRepositoryReferences;
+    const issueRead = settle(
+      searchIssues === undefined
+        ? Effect.succeed([])
+        : searchIssues({ ...ref, ...textQuery, sigil: "#" }).pipe(
+            // Pull request rows come from the listing above, which carries their branches.
+            Effect.map((page) => page.items.filter((item) => item.kind === "issue")),
+          ),
+      "Issues could not be read.",
+    );
 
-    const pullRequestEntries: RepoReferenceEntry[] = [
-      ...exactPullRequest.items,
-      ...listedPullRequests.items,
-    ].map((item) => ({
-      kind: "pull-request" as const,
+    const searchDiscussions = project.api.searchDiscussions;
+    const discussionRead = settle(
+      searchDiscussions === undefined
+        ? Effect.succeed([])
+        : searchDiscussions({ ...ref, ...textQuery, limit }),
+      "Discussions could not be read.",
+    );
+
+    const [pullRequests, issues, discussions] = yield* Effect.all(
+      [pullRequestReads, issueRead, discussionRead],
+      { concurrency: "unbounded" },
+    );
+
+    const base = {
       projectId: project.project.id,
       host: project.host,
       repository: project.repository,
+    };
+    const pullRequestEntries: RepoReferenceEntry[] = pullRequests
+      .flatMap((read) => read.items)
+      .map((item) => ({
+        ...base,
+        kind: "pull-request" as const,
+        number: item.number,
+        title: item.title,
+        url: item.url,
+        headBranch: item.headBranch,
+        baseBranch: item.baseBranch,
+        state: item.state,
+        isDraft: item.isDraft,
+        updatedAt: item.updatedAt,
+      }));
+    const issueEntries: RepoReferenceEntry[] = issues.items.map((item) => ({
+      ...base,
+      kind: "issue" as const,
       number: item.number,
       title: item.title,
       url: item.url,
-      headBranch: item.headBranch,
-      baseBranch: item.baseBranch,
-      state: item.state,
-      isDraft: item.isDraft,
+      state: item.state === "open" ? ("open" as const) : ("closed" as const),
       updatedAt: item.updatedAt,
     }));
-
-    const otherEntries: RepoReferenceEntry[] = hashPage.items.map((item) =>
-      item.kind === "issue"
-        ? {
-            kind: "issue" as const,
-            projectId: project.project.id,
-            host: project.host,
-            repository: project.repository,
-            number: item.number,
-            title: item.title,
-            url: item.url,
-            state: item.state,
-            updatedAt: item.updatedAt,
-          }
-        : {
-            kind: "discussion" as const,
-            projectId: project.project.id,
-            host: project.host,
-            repository: project.repository,
-            number: item.number,
-            title: item.title,
-            url: item.url,
-            state: item.state,
-            updatedAt: item.updatedAt,
-            ...(item.category === undefined ? {} : { category: item.category }),
-          },
-    );
+    const discussionEntries: RepoReferenceEntry[] = discussions.items.map((item) => ({
+      ...base,
+      kind: "discussion" as const,
+      number: item.number,
+      title: item.title,
+      url: item.url,
+      state: item.state,
+      updatedAt: item.updatedAt,
+      ...(item.category === undefined ? {} : { category: item.category }),
+    }));
 
     const keyOf = (entry: RepoReferenceEntry) =>
       `${entry.kind}:${entry.repository.trim().toLowerCase()}#${entry.number}`;
     const unique = new Map<string, RepoReferenceEntry>();
-    for (const entry of [...pullRequestEntries, ...otherEntries]) {
+    for (const entry of [...pullRequestEntries, ...issueEntries, ...discussionEntries]) {
       if (!unique.has(keyOf(entry))) unique.set(keyOf(entry), entry);
     }
 
@@ -5106,8 +5107,8 @@ export const make = Effect.gen(function* () {
       )
       .slice(0, limit);
 
-    const errors = [listedPullRequests.error, exactPullRequest.error, hashPage.error].flatMap(
-      (message) => (message === null ? [] : [{ message }]),
+    const errors = [...pullRequests, issues, discussions].flatMap(({ error }) =>
+      error === null ? [] : [{ message: error }],
     );
 
     return {

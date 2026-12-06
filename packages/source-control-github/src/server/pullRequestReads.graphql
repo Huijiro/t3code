@@ -527,11 +527,15 @@ fragment ReferenceCandidate on IssueOrPullRequest {
   ... on Issue {
     number
     title
+    url
+    updatedAt
     issueState: state
   }
   ... on PullRequest {
     number
     title
+    url
+    updatedAt
     pullRequestState: state
   }
 }

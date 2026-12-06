@@ -80,27 +80,19 @@ export interface ProviderChangeRequestWatchFingerprint {
   readonly coversDetail?: boolean;
 }
 
-export type ProviderHashReference =
-  | {
-      readonly kind: "issue";
-      readonly number: number;
-      readonly title: string;
-      readonly url: string;
-      readonly state: "open" | "closed";
-      readonly updatedAt: string;
-    }
-  | {
-      readonly kind: "discussion";
-      readonly number: number;
-      readonly title: string;
-      readonly url: string;
-      readonly state: "open" | "closed";
-      readonly updatedAt: string;
-      readonly category?: string;
-    };
+/** A reference candidate as the host read it; the filter-options wire carries only the contract fields. */
+export interface ProviderReferenceCandidate extends PullRequestReferenceCandidate {
+  readonly url: string;
+  readonly updatedAt: string;
+}
 
-export interface ProviderHashReferencePage {
-  readonly items: ReadonlyArray<ProviderHashReference>;
+export interface ProviderDiscussion {
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: "open" | "closed";
+  readonly updatedAt: string;
+  readonly category?: string;
 }
 
 export interface PullRequestProviderFailure {
@@ -441,16 +433,13 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 
-  /**
-   * Issues and discussions for `#` composer autocomplete. Pull requests stay on
-   * `listChangeRequests`; absent means the host only offers change requests for `#`.
-   */
-  readonly searchHashReferences?: (
+  /** Discussions for `#` composer autocomplete; absent where the host has none. */
+  readonly searchDiscussions?: (
     input: ProviderRepositoryRef & {
       readonly query?: string | undefined;
       readonly limit: number;
     },
-  ) => Effect.Effect<ProviderHashReferencePage, PullRequestProviderError>;
+  ) => Effect.Effect<ReadonlyArray<ProviderDiscussion>, PullRequestProviderError>;
 
   /** Newest `limit` rows total across repositories, under one cursor boundary. */
   readonly listChangeRequestsAcross?: (input: {
@@ -714,7 +703,7 @@ export interface PullRequestProviderApi {
       readonly sigil?: PullRequestReferenceSigil | undefined;
     },
   ) => Effect.Effect<
-    ProviderFilterOptionPage<PullRequestReferenceCandidate>,
+    ProviderFilterOptionPage<ProviderReferenceCandidate>,
     PullRequestProviderError
   >;
 

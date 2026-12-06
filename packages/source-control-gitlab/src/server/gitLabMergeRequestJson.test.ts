@@ -502,18 +502,34 @@ describe("decodeListStatesJson", () => {
 
 describe("decodeReferenceCandidatesJson", () => {
   it("prefixes merge requests with ! and skips malformed entries", () => {
+    const row = (iid: number, title: string, state: string) => ({
+      iid,
+      title,
+      state,
+      web_url: `https://gitlab.com/acme/web/-/merge_requests/${iid}`,
+      updated_at: `2026-01-0${iid}T00:00:00Z`,
+    });
+    const candidate = (number: number, title: string, state: string) => ({
+      reference: `!${number}`,
+      kind: "change-request",
+      number,
+      title,
+      state,
+      url: `https://gitlab.com/acme/web/-/merge_requests/${number}`,
+      updatedAt: `2026-01-0${number}T00:00:00Z`,
+    });
     const raw = JSON.stringify([
-      { iid: 5, title: "Ship it", state: "merged" },
-      { iid: 6, title: "Draft", state: "opened" },
-      { iid: 7, title: "Locked", state: "locked" },
+      row(5, "Ship it", "merged"),
+      row(6, "Draft", "opened"),
+      row(7, "Locked", "locked"),
       { title: "No iid", state: "opened" },
     ]);
     const decoded = decodeReferenceCandidatesJson(raw, "change-request");
     expect(Result.isSuccess(decoded) && decoded.success).toEqual({
       items: [
-        { reference: "!5", kind: "change-request", number: 5, title: "Ship it", state: "merged" },
-        { reference: "!6", kind: "change-request", number: 6, title: "Draft", state: "open" },
-        { reference: "!7", kind: "change-request", number: 7, title: "Locked", state: "closed" },
+        candidate(5, "Ship it", "merged"),
+        candidate(6, "Draft", "open"),
+        candidate(7, "Locked", "closed"),
       ],
       rawCount: 4,
     });
