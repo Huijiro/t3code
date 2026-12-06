@@ -182,8 +182,8 @@ export const PanelAnimationDurationMs = Schema.Int.check(
 export type PanelAnimationDurationMs = typeof PanelAnimationDurationMs.Type;
 const DEFAULT_PANEL_ANIMATION_DURATION_MS: PanelAnimationDurationMs = 0;
 
-const MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS = 300;
-const MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS = 5000;
+export const MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS = 300;
+export const MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS = 5000;
 export const KeybindingSequenceTimeoutMs = Schema.Int.check(
   Schema.isBetween({
     minimum: MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS,

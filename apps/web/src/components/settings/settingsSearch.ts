@@ -226,7 +226,8 @@ const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right
     to: "/settings/keybindings" as const,
     searchTerms: [command, ...defaultKeys],
     secondary: true,
-    ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
+    // The leader has a row of its own even while unset.
+    ...(defaultKeys.length === 0 && command !== "leader" ? { targetId: "keybindings" } : {}),
   };
 });
 
@@ -1160,6 +1161,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("keyboard shortcuts hotkeys commands bindings json")],
   },
   ...KEYBINDING_SEARCH_ITEMS,
+  {
+    id: "keybinding-sequence-timeout",
+    title: msg("Sequence timeout"),
+    to: "/settings/keybindings",
+    searchTerms: [msg("key sequence leader wait delay milliseconds")],
+    secondary: true,
+  },
   {
     id: "snap-shot-enabled",
     title: msg("SnapShots"),

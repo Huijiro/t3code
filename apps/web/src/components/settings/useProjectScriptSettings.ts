@@ -24,6 +24,7 @@ import { useRef, useState } from "react";
 import {
   decodeProjectScriptKeybindingRule,
   keybindingValueForCommand,
+  sameKeybindingKey,
 } from "../../lib/projectScriptKeybindings";
 import {
   buildProjectScript,
@@ -185,7 +186,10 @@ export function useProjectScriptSettings(
         const bindingResult = next
           ? await upsertKeybinding({
               environmentId,
-              input: previous && previous.key !== next.key ? { ...next, replace: previous } : next,
+              input:
+                previous && !sameKeybindingKey(previous.key, next.key)
+                  ? { ...next, replace: previous }
+                  : next,
             })
           : previous && !retainedElsewhere
             ? await removeKeybinding({ environmentId, input: previous })

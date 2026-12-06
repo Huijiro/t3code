@@ -24983,5 +24983,26 @@
   "1d0c0c1419decff5": "Przypnij",
   "aefb74928bd5de6a": "Dokończ",
   "4412f47232ce48f8": "Przekaż",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Klawisz Leader",
+  "4e79e8f18d75c9fc": "potem…",
+  "dc56cb9a9b4c81a4": [
+    "Nigdy się nie uruchamia: ",
+    ["command"],
+    " zaczyna się od tych samych klawiszy."
+  ],
+  "2933151e4a118ccc": [
+    "Nigdy się nie uruchamia: ",
+    ["commands"],
+    " zaczynają się od tych samych klawiszy."
+  ],
+  "836b91678ccb49e6": "Zaczyna się od klawisza Leader, ale żaden klawisz Leader nie jest ustawiony.",
+  "2f4ca0ca3d4862be": "Nie ustawiono. Sekwencje klawiszy zaczynające się od Leader nie działają, dopóki go nie ustawisz.",
+  "9a8557f58ebc47b1": "Limit czasu sekwencji",
+  "813f6b26a12f54f9": "Jak długo T3 Code czeka na następny klawisz sekwencji, w milisekundach.",
+  "f3f778d343e5b453": "Przywróć domyślny limit czasu sekwencji",
+  "9148d689b6311998": "Limit czasu sekwencji w milisekundach",
+  "89eb7ca7a316736e": "Sekwencje klawiszy",
+  "039c9f08caba0130": "Zamiast tego T3 Code czeka na resztę dłuższej sekwencji.",
+  "62f12801de93fc01": "sekwencja klawiszy leader czekanie opóźnienie milisekundy"
 }

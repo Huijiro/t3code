@@ -25,6 +25,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   decodeProjectScriptKeybindingRule,
   keybindingValueForCommand,
+  sameKeybindingKey,
 } from "../../lib/projectScriptKeybindings";
 import {
   buildProjectScript,
@@ -214,7 +215,7 @@ export function useProjectScriptEditing(input: {
           await upsertKeybinding({
             environmentId,
             input:
-              previous && previous.key !== keybindingRule.key
+              previous && !sameKeybindingKey(previous.key, keybindingRule.key)
                 ? { ...keybindingRule, replace: previous }
                 : keybindingRule,
           }),

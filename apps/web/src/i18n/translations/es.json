@@ -23343,5 +23343,18 @@
   "1d0c0c1419decff5": "Fijar",
   "aefb74928bd5de6a": "Resolver",
   "4412f47232ce48f8": "Transferir",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Tecla Leader",
+  "4e79e8f18d75c9fc": "luego…",
+  "dc56cb9a9b4c81a4": ["Nunca se activa: ", ["command"], " empieza con las mismas teclas."],
+  "2933151e4a118ccc": ["Nunca se activa: ", ["commands"], " empiezan con las mismas teclas."],
+  "836b91678ccb49e6": "Empieza con la tecla Leader, pero no hay ninguna tecla Leader configurada.",
+  "2f4ca0ca3d4862be": "Sin configurar. Las secuencias de teclas que empiezan con Leader no funcionan hasta que configures una.",
+  "9a8557f58ebc47b1": "Tiempo de espera de secuencia",
+  "813f6b26a12f54f9": "Cuánto espera T3 Code la siguiente tecla de una secuencia, en milisegundos.",
+  "f3f778d343e5b453": "Restablecer el tiempo de espera de secuencia",
+  "9148d689b6311998": "Tiempo de espera de secuencia en milisegundos",
+  "89eb7ca7a316736e": "Secuencias de teclas",
+  "039c9f08caba0130": "T3 Code espera el resto de la secuencia más larga.",
+  "62f12801de93fc01": "secuencia de teclas leader espera retraso milisegundos"
 }

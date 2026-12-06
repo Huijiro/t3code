@@ -1,13 +1,14 @@
 import {
-  isKeybindingChordRule,
   KeybindingRule as KeybindingRuleSchema,
   type KeybindingCommand,
+  type KeybindingKey,
   type KeybindingRule,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
+import { keybindingKeyValue, ruleKeyInput } from "../components/settings/KeybindingsSettings.logic";
 import { m } from "../i18n/messages";
 
 const PROJECT_SCRIPT_KEYBINDING_INVALID_MESSAGE = msg("Invalid keybinding.");
@@ -24,7 +25,7 @@ function normalizeProjectScriptKeybindingInput(
 export function decodeProjectScriptKeybindingRule(input: {
   keybinding: string | null | undefined;
   command: KeybindingCommand | null;
-}): (KeybindingRule & { readonly key: string }) | null {
+}): KeybindingRule | null {
   const normalizedKey = normalizeProjectScriptKeybindingInput(input.keybinding);
   if (!normalizedKey) return null;
 
@@ -33,44 +34,28 @@ export function decodeProjectScriptKeybindingRule(input: {
   }
 
   const decoded = decodeKeybindingRule({
-    key: normalizedKey,
+    key: keybindingKeyValue(normalizedKey),
     command: input.command,
   });
   if (decoded._tag === "None") {
     throw new Error(m(PROJECT_SCRIPT_KEYBINDING_INVALID_MESSAGE));
   }
-  return { ...decoded.value, key: normalizedKey };
+  return decoded.value;
 }
 
+export function sameKeybindingKey(left: KeybindingKey, right: KeybindingKey): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** The editor's value for a command's last rule: a chord, or a sequence's steps separated by spaces. */
 export function keybindingValueForCommand(
   keybindings: ResolvedKeybindingsConfig,
   command: KeybindingCommand | null,
 ): string | null {
   if (command === null) return null;
-  for (let index = keybindings.length - 1; index >= 0; index -= 1) {
-    const binding = keybindings[index];
-    if (
-      !binding ||
-      binding.command !== command ||
-      binding.whenAst ||
-      !isKeybindingChordRule(binding)
-    )
-      continue;
-
-    const parts: string[] = [];
-    if (binding.shortcut.modKey) parts.push("mod");
-    if (binding.shortcut.ctrlKey) parts.push("ctrl");
-    if (binding.shortcut.metaKey) parts.push("meta");
-    if (binding.shortcut.altKey) parts.push("alt");
-    if (binding.shortcut.shiftKey) parts.push("shift");
-    const keyToken =
-      binding.shortcut.key === " "
-        ? "space"
-        : binding.shortcut.key === "escape"
-          ? "esc"
-          : binding.shortcut.key;
-    parts.push(keyToken);
-    return parts.join("+");
-  }
-  return null;
+  // Script editors cannot edit conditional shortcuts, so they show and replace only plain ones.
+  const binding = keybindings.findLast(
+    (candidate) => candidate.command === command && !candidate.whenAst,
+  );
+  return binding ? ruleKeyInput(binding) : null;
 }

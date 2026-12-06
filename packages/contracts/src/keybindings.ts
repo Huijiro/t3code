@@ -6,7 +6,7 @@ const MAX_KEYBINDING_WHEN_LENGTH = 256;
 export const MAX_WHEN_EXPRESSION_DEPTH = 64;
 export const MAX_SCRIPT_ID_LENGTH = 24;
 export const MAX_KEYBINDINGS_COUNT = 256;
-const MAX_KEYBINDING_SEQUENCE_LENGTH = 4;
+export const MAX_KEYBINDING_SEQUENCE_LENGTH = 4;
 /** A sequence step that stands for whichever chord the `leader` command is bound to. */
 export const KEYBINDING_LEADER_STEP = "leader";
 

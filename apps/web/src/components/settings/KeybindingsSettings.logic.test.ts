@@ -8,11 +8,13 @@ import { resolveShortcutCommand } from "../../keybindings";
 import { type MessageResolver } from "../../i18n/messages";
 
 import {
+  appendKeybindingStep,
   buildKeybindingRows,
   buildWhenVariableOptions,
   filterKeybindingRows,
-  keybindingConflictLabels,
+  keybindingConflicts,
   keybindingFromKeyboardEvent,
+  leaderShortcut,
   parseWhenExpressionDraft,
   shortcutToKeybindingInput,
   unknownWhenVariables,
@@ -301,11 +303,41 @@ describe("KeybindingsSettings.logic", () => {
     expect(disabledRows.map((row) => row.conflicts)).toEqual([[], []]);
 
     expect(
-      keybindingConflictLabels(rows, {
+      keybindingConflicts(rows, {
         rowId: rows[0]?.id ?? "",
         key: "mod+n",
         when: "",
       }),
-    ).toEqual(["Chat: New Local"]);
+    ).toEqual({ conflicts: ["Chat: New Local"], hiddenBy: [], leaderUnset: false });
+  });
+
+  it("warns about keys a longer sequence hides and leader sequences without a leader", () => {
+    const platform = "Linux x86_64";
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "leader", key: "ctrl+space" },
+        { command: "projectSearch.toggle", key: ["leader", "g", "s"] },
+        { command: "chat.new", key: "mod+g" },
+      ]),
+      platform,
+    );
+    const check = (key: string, command?: "leader") =>
+      keybindingConflicts(rows, { rowId: "new", command, key, when: "" }, platform);
+
+    expect(check("leader g").hiddenBy).toEqual(["Project Search: Toggle"]);
+    // The leader starts every leader sequence by design.
+    expect(check("mod+space", "leader").hiddenBy).toEqual([]);
+    expect(check("mod+space").hiddenBy).toEqual(["Project Search: Toggle"]);
+
+    const leader = leaderShortcut(rows);
+    expect(appendKeybindingStep("mod+space", "g", leader, platform)).toBe("leader g");
+    expect(appendKeybindingStep("mod+x", "mod+space", leader, platform)).toBe("mod+x leader");
+
+    const withoutLeader = rows.filter((row) => row.command !== "leader");
+    expect(leaderShortcut(withoutLeader)).toBeNull();
+    expect(
+      keybindingConflicts(withoutLeader, { rowId: "new", key: "leader f", when: "" }, platform)
+        .leaderUnset,
+    ).toBe(true);
   });
 });

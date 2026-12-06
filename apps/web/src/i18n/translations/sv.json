@@ -23184,5 +23184,18 @@
   "1d0c0c1419decff5": "Fäst",
   "aefb74928bd5de6a": "Markera som klar",
   "4412f47232ce48f8": "Lämna över",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Leader-tangent",
+  "4e79e8f18d75c9fc": "sedan…",
+  "dc56cb9a9b4c81a4": ["Utlöses aldrig: ", ["command"], " börjar med samma tangenter."],
+  "2933151e4a118ccc": ["Utlöses aldrig: ", ["commands"], " börjar med samma tangenter."],
+  "836b91678ccb49e6": "Börjar med Leader-tangenten, men ingen Leader-tangent är angiven.",
+  "2f4ca0ca3d4862be": "Inte angiven. Tangentsekvenser som börjar med Leader är avstängda tills du anger en.",
+  "9a8557f58ebc47b1": "Tidsgräns för sekvenser",
+  "813f6b26a12f54f9": "Hur länge T3 Code väntar på nästa tangent i en sekvens, i millisekunder.",
+  "f3f778d343e5b453": "Återställ tidsgränsen för sekvenser till standard",
+  "9148d689b6311998": "Tidsgräns för sekvenser i millisekunder",
+  "89eb7ca7a316736e": "Tangentsekvenser",
+  "039c9f08caba0130": "T3 Code väntar i stället på resten av den längre sekvensen.",
+  "62f12801de93fc01": "tangentsekvens leader vänta fördröjning millisekunder"
 }

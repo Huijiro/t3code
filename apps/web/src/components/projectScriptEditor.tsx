@@ -3,6 +3,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   type EnvironmentId,
+  MAX_KEYBINDING_SEQUENCE_LENGTH,
   type ProjectScript,
   type ProjectScriptIcon,
   type ResolvedKeybindingsConfig,
@@ -27,7 +28,15 @@ import {
   keybindingValueForCommand,
   decodeProjectScriptKeybindingRule,
 } from "~/lib/projectScriptKeybindings";
-import { keybindingFromKeyboardEvent } from "~/components/settings/KeybindingsSettings.logic";
+import {
+  appendKeybindingStep,
+  keybindingFromKeyboardEvent,
+  keyInputStepCount,
+  leaderShortcutForKeybindings,
+} from "~/components/settings/KeybindingsSettings.logic";
+import { ThenStepButton } from "~/components/settings/ThenStepButton";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { commandForProjectScript, nextProjectScriptId } from "~/projectScripts";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useComposerMenuState } from "./chat/useComposerMenuState";
@@ -307,6 +316,8 @@ function ProjectScriptEditorForm({
   const [runOnSettle, setRunOnSettle] = useState(request.initial.runOnSettle);
   const [stopOnSettle, setStopOnSettle] = useState(request.initial.stopOnSettle ?? false);
   const [keybinding, setKeybinding] = useState(request.initial.keybinding ?? "");
+  const [isAppendingStep, setIsAppendingStep] = useState(false);
+  const keybindingInputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState(request.initial.previewUrl ?? "");
   const [autoOpenPreview, setAutoOpenPreview] = useState(request.initial.autoOpenPreview);
   const [isSaving, setIsSaving] = useState(false);
@@ -343,18 +354,39 @@ function ProjectScriptEditorForm({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") return;
     const hasModifier = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
-    // Leave bare Escape unhandled so it keeps dismissing the dialog.
-    if (event.key === "Escape" && !hasModifier) return;
+    // Bare Escape dismisses the dialog, unless it cancels the sequence step being recorded.
+    if (event.key === "Escape" && !hasModifier && !isAppendingStep) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.key === "Escape" && !hasModifier) {
+      setIsAppendingStep(false);
+      return;
+    }
     if ((event.key === "Backspace" || event.key === "Delete") && !hasModifier) {
       setKeybinding("");
+      setIsAppendingStep(false);
       return;
     }
     const next = keybindingFromKeyboardEvent(event, navigator.platform, { layoutCharacter: true });
     if (!next) return;
-    setKeybinding(next);
+    if (isAppendingStep) {
+      const keybindings =
+        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.keybindings ?? [];
+      setKeybinding(
+        appendKeybindingStep(keybinding, next, leaderShortcutForKeybindings(keybindings)),
+      );
+      setIsAppendingStep(false);
+    } else {
+      setKeybinding(next);
+    }
   };
+
+  const keybindingStepCount = keyInputStepCount(keybinding);
+  const canAddKeybindingStep =
+    canWriteSettings &&
+    !isAppendingStep &&
+    keybindingStepCount > 0 &&
+    keybindingStepCount < MAX_KEYBINDING_SEQUENCE_LENGTH;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -410,7 +442,7 @@ function ProjectScriptEditorForm({
         runOnSettle,
         stopOnSettle,
         ...((request.scriptId === null && canChangeKeybinding) || changesKeybinding
-          ? { keybinding: keybindingRule?.key ?? null }
+          ? { keybinding: keybindingRule ? keybinding.trim() : null }
           : {}),
         previewUrl: trimmedPreviewUrl.length > 0 ? trimmedPreviewUrl : null,
         autoOpenPreview: trimmedPreviewUrl.length > 0 ? autoOpenPreview : false,
@@ -524,15 +556,27 @@ function ProjectScriptEditorForm({
               <Label htmlFor="script-keybinding">
                 <T>Keybinding</T>
               </Label>
-              <Input
-                data-keybinding-capture=""
-                disabled={!canWriteSettings}
-                id="script-keybinding"
-                placeholder={gt`Press shortcut`}
-                value={keybinding}
-                readOnly
-                onKeyDown={captureKeybinding}
-              />
+              <div className="flex items-center gap-2">
+                <Input
+                  ref={keybindingInputRef}
+                  data-keybinding-capture=""
+                  disabled={!canWriteSettings}
+                  id="script-keybinding"
+                  placeholder={gt`Press shortcut`}
+                  value={isAppendingStep ? `${keybinding} …` : keybinding}
+                  readOnly
+                  onKeyDown={captureKeybinding}
+                  onBlur={() => setIsAppendingStep(false)}
+                />
+                {canAddKeybindingStep ? (
+                  <ThenStepButton
+                    onActivate={() => {
+                      setIsAppendingStep(true);
+                      keybindingInputRef.current?.focus();
+                    }}
+                  />
+                ) : null}
+              </div>
               <p className="text-xs text-muted-foreground">
                 <T>
                   Press a shortcut. Use <code>Backspace</code> to clear. Shortcuts are

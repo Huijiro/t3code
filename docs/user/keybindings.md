@@ -90,10 +90,11 @@ A `key` can also be a list of 2 to 4 steps, pressed one after another. Bind the 
 
 - No leader or sequence is bound by default. Sequences that use `"leader"` do nothing until a `leader` rule matches.
 - While a sequence waits, a hint at the bottom of the window shows the keys pressed so far. Every key goes to the sequence: a key that doesn't continue it cancels it and is otherwise ignored. Escape, switching focus, or waiting too long also cancel.
-- The wait is 1 second by default. Set `keybindingSequenceTimeoutMs` (300 to 5000) in the server's `settings.json` to change it for every client of that server.
+- The wait is 1 second by default. Change **Sequence timeout** (300 to 5000 ms) in Settings, or `keybindingSequenceTimeoutMs` in the server's `settings.json`. It applies to every client of that server.
 - A chord that starts a sequence no longer triggers its own single-key binding where that sequence applies, and a sequence that is the start of a longer one never fires.
 - Sequences don't start while the terminal is focused.
-- Settings shows and edits single chords only for now; add sequences in the file.
+- In **Settings → Keybindings** or an action's **Keybinding** field, record a chord, then press **then…** to add the next step. Pressing the leader chord at any step of a sequence saves `"leader"`. The **Key sequences** section holds the leader key.
+- Tooltips and the command palette show a command's sequence, such as `Ctrl+Space → G → S`, when it has no single-chord shortcut.
 
 ## Precedence
 

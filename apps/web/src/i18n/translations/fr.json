@@ -23450,5 +23450,26 @@
   "1d0c0c1419decff5": "Épingler",
   "aefb74928bd5de6a": "Clore",
   "4412f47232ce48f8": "Transférer",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Touche Leader",
+  "4e79e8f18d75c9fc": "puis…",
+  "dc56cb9a9b4c81a4": [
+    "Ne se déclenche jamais : ",
+    ["command"],
+    " commence par les mêmes touches."
+  ],
+  "2933151e4a118ccc": [
+    "Ne se déclenche jamais : ",
+    ["commands"],
+    " commencent par les mêmes touches."
+  ],
+  "836b91678ccb49e6": "Commence par la touche Leader, mais aucune touche Leader n'est définie.",
+  "2f4ca0ca3d4862be": "Non définie. Les séquences de touches qui commencent par Leader restent inactives tant que vous n'en définissez pas une.",
+  "9a8557f58ebc47b1": "Délai des séquences",
+  "813f6b26a12f54f9": "Durée pendant laquelle T3 Code attend la touche suivante d'une séquence, en millisecondes.",
+  "f3f778d343e5b453": "Rétablir le délai des séquences par défaut",
+  "9148d689b6311998": "Délai des séquences en millisecondes",
+  "89eb7ca7a316736e": "Séquences de touches",
+  "039c9f08caba0130": "T3 Code attend plutôt la suite de la séquence plus longue.",
+  "62f12801de93fc01": "séquence de touches leader attente délai millisecondes"
 }

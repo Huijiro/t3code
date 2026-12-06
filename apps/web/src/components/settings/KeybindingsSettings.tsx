@@ -3,6 +3,7 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";
 import {
+  ArrowRightIcon,
   ChevronDownIcon,
   CircleXIcon,
   EllipsisIcon,
@@ -28,7 +29,13 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
+  KEYBINDING_LEADER_STEP,
+  MAX_KEYBINDING_SEQUENCE_LENGTH,
+  MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS,
+  MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS,
   type KeybindingCommand,
+  type KeybindingSequenceStep,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   type ServerRemoveKeybindingInput,
@@ -45,7 +52,7 @@ import {
 
 import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
-import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
+import { formatShortcutKeyParts, keySequenceStepLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -78,6 +85,7 @@ import {
 import { Toggle } from "../ui/toggle";
 import { toastManager } from "../ui/toast";
 import {
+  appendKeybindingStep,
   buildKeybindingRows,
   filterKeybindingRows,
   KEYBINDING_SOURCE_LABELS,
@@ -86,9 +94,14 @@ import {
   commandLabel,
   commandMatchesQuery,
   DEFAULT_WHEN_VARIABLE,
+  hasKeybindingConflicts,
   isKnownWhenVariable,
-  keybindingConflictLabels,
+  keybindingConflicts,
   keybindingFromKeyboardEvent,
+  keybindingKeyValue,
+  keyInputStepCount,
+  leaderShortcut,
+  type KeybindingConflicts,
   parseWhenExpressionDraft,
   groupKeybindingRows,
   type KeybindingCommandOption,
@@ -100,7 +113,14 @@ import {
   whenNodeRemoveLabel,
 } from "./KeybindingsSettings.logic";
 import { SettingsGroup } from "./SettingsGroup";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { ThenStepButton } from "./ThenStepButton";
+import {
+  SettingResetButton,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { keybindingSearchAnchorId, useSearchableSetting } from "./settingsSearch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -114,6 +134,27 @@ function KeybindingPill({ shortcut }: { shortcut: KeybindingShortcut }) {
         <Kbd key={index === parts.length - 1 ? "key" : part}>{part}</Kbd>
       ))}
     </KbdGroup>
+  );
+}
+
+function KeybindingStepsPill({ steps }: { steps: ReadonlyArray<KeybindingSequenceStep> }) {
+  const gt = useGT();
+  return (
+    <span className="flex items-center gap-1">
+      {steps.map((step, index) => (
+        // oxlint-disable-next-line react/no-array-index-key -- a step's position is its identity; the same chord can repeat
+        <span key={index} className="flex items-center gap-1">
+          {index > 0 ? (
+            <ArrowRightIcon aria-hidden className="size-3 text-muted-foreground" />
+          ) : null}
+          {step === KEYBINDING_LEADER_STEP ? (
+            <Kbd>{gt`Leader`}</Kbd>
+          ) : (
+            <KeybindingPill shortcut={step} />
+          )}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -274,19 +315,46 @@ function UnknownWhenVariableWarning({
   );
 }
 
-function KeybindingConflictWarning({ labels }: { labels: ReadonlyArray<string> }) {
+function KeybindingConflictWarning({ conflicts }: { conflicts: KeybindingConflicts }) {
   const gt = useGT();
-  if (labels.length === 0) return null;
-  const description =
-    labels.length === 1
-      ? gt`Conflicts with ${{ command: labels[0] }}.`
-      : labels.length > 3
-        ? gt`Conflicts with ${{ commands: labels.slice(0, 3).join(", ") }}, and more.`
-        : gt`Conflicts with ${{ commands: labels.slice(0, 3).join(", ") }}.`;
+  if (!hasKeybindingConflicts(conflicts)) return null;
+  const labels = conflicts.conflicts;
+  const conflictText =
+    labels.length === 0
+      ? null
+      : labels.length === 1
+        ? gt`Conflicts with ${{ command: labels[0] }}.`
+        : labels.length > 3
+          ? gt`Conflicts with ${{ commands: labels.slice(0, 3).join(", ") }}, and more.`
+          : gt`Conflicts with ${{ commands: labels.slice(0, 3).join(", ") }}.`;
+  const hiddenBy = conflicts.hiddenBy;
+  const hiddenText =
+    hiddenBy.length === 0
+      ? null
+      : hiddenBy.length === 1
+        ? gt`Never fires: ${{ command: hiddenBy[0] }} starts with the same keys.`
+        : gt`Never fires: ${{ commands: hiddenBy.slice(0, 3).join(", ") }} start with the same keys.`;
+  const leaderText = conflicts.leaderUnset
+    ? gt`Starts with the leader key, but no leader key is set.`
+    : null;
+  const label = [conflictText, hiddenText, leaderText].filter(Boolean).join(" ");
 
   return (
-    <WarningTooltipIcon label={description}>
-      {description} <T>The most recent matching binding wins when both conditions can apply.</T>
+    <WarningTooltipIcon label={label}>
+      <span className="flex flex-col gap-1">
+        {conflictText ? (
+          <span>
+            {conflictText}{" "}
+            <T>The most recent matching binding wins when both conditions can apply.</T>
+          </span>
+        ) : null}
+        {hiddenText ? (
+          <span>
+            {hiddenText} <T>T3 Code waits for the rest of the longer sequence instead.</T>
+          </span>
+        ) : null}
+        {leaderText ? <span>{leaderText}</span> : null}
+      </span>
     </WarningTooltipIcon>
   );
 }
@@ -725,6 +793,8 @@ type KeybindingRowDraftState = {
   keyDraft: string;
   whenDraft: KeybindingWhenNode | undefined;
   isRecording: boolean;
+  /** Recording adds a step to `keyDraft` instead of replacing it. */
+  isAppending: boolean;
   isWhenDraftValid: boolean;
 };
 
@@ -733,8 +803,24 @@ function createKeybindingRowDraft(row: KeybindingRow): KeybindingRowDraftState {
     keyDraft: row.key,
     whenDraft: row.binding.whenAst,
     isRecording: false,
+    isAppending: false,
     isWhenDraftValid: true,
   };
+}
+
+function canAddStep(command: KeybindingCommand | "", keyDraft: string, isRecording: boolean) {
+  const steps = keyInputStepCount(keyDraft);
+  // The leader starts sequences; it cannot be one.
+  return (
+    command !== "leader" && !isRecording && steps > 0 && steps < MAX_KEYBINDING_SEQUENCE_LENGTH
+  );
+}
+
+function recordingFieldValue(
+  draft: Pick<KeybindingRowDraftState, "keyDraft" | "isRecording" | "isAppending">,
+) {
+  if (!draft.isRecording) return draft.keyDraft;
+  return draft.isAppending ? `${draft.keyDraft} …` : "";
 }
 
 function keybindingRowDraftReducer(
@@ -747,7 +833,7 @@ function keybindingRowDraftReducer(
 function rowKeybindingTarget(row: KeybindingRow): ServerRemoveKeybindingInput {
   return {
     command: row.command,
-    key: row.key,
+    key: keybindingKeyValue(row.key),
     ...(row.when.trim().length > 0 ? { when: row.when } : {}),
   };
 }
@@ -771,16 +857,13 @@ function useKeybindingRowEditor({
   const m = useMessages();
   const [draft, setDraft] = useReducer(keybindingRowDraftReducer, row, createKeybindingRowDraft);
   const pillRef = useRef<HTMLButtonElement>(null);
-  const { keyDraft, whenDraft, isRecording, isWhenDraftValid } = draft;
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const { keyDraft, whenDraft, isRecording, isAppending, isWhenDraftValid } = draft;
   const whenDraftExpression = whenAstToExpression(whenDraft);
   const isDirty = keyDraft !== row.key || whenDraftExpression !== row.when;
-  const conflictLabels = keybindingConflictLabels(
+  const conflicts = keybindingConflicts(
     allRows,
-    {
-      rowId: row.id,
-      key: keyDraft,
-      when: whenDraftExpression,
-    },
+    { rowId: row.id, command: row.command, key: keyDraft, when: whenDraftExpression },
     navigator.platform,
     m,
   );
@@ -798,10 +881,15 @@ function useKeybindingRowEditor({
   const save = () => {
     onSave({
       command: row.command,
-      key: keyDraft,
+      key: keybindingKeyValue(keyDraft),
       when: whenDraftExpression.trim().length > 0 ? whenDraftExpression : undefined,
       replace: rowKeybindingTarget(row),
     });
+  };
+
+  const startAppend = () => {
+    flushSync(() => setDraft({ isRecording: true, isAppending: true }));
+    keyInputRef.current?.focus();
   };
 
   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -809,12 +897,17 @@ function useKeybindingRowEditor({
     event.preventDefault();
     // An unhandled Escape closes the settings page.
     if (event.key === "Escape") event.stopPropagation();
+    if (isBareEscape(event) && isAppending) {
+      setDraft({ isRecording: false, isAppending: false });
+      return;
+    }
     if (isBareEscape(event)) {
       const field = event.currentTarget;
       flushSync(() =>
         setDraft({
           keyDraft: row.key,
           isRecording: false,
+          isAppending: false,
           ...(row.isUnassigned && whenDraftExpression === row.defaultWhen
             ? { whenDraft: parseKeybindingWhenExpression(row.when) ?? undefined }
             : {}),
@@ -829,22 +922,28 @@ function useKeybindingRowEditor({
       layoutCharacter: true,
     });
     if (!next) return;
-    setKeyDraft(next, { isRecording: false });
+    setKeyDraft(
+      isAppending ? appendKeybindingStep(keyDraft, next, leaderShortcut(allRows)) : next,
+      { isRecording: false, isAppending: false },
+    );
   };
 
   return {
     keyDraft,
     whenDraft,
     isRecording,
+    isAppending,
     isWhenDraftValid,
     whenDraftExpression,
     isDirty,
-    conflictLabels,
+    conflicts,
     setDraft,
     setKeyDraft,
     save,
+    startAppend,
     captureKeybinding,
     pillRef,
+    keyInputRef,
   };
 }
 
@@ -884,12 +983,15 @@ function KeybindingKeyControl({
     setDraft,
     setKeyDraft,
     save,
+    startAppend,
     captureKeybinding,
     pillRef,
+    keyInputRef,
   } = editor;
   const gt = useGT();
   const m = useMessages();
   const showPill = !isRecording && keyDraft === row.key && row.key.length > 0 && !isDirty;
+  const leaderLabel = gt`Leader`;
 
   return (
     <>
@@ -910,7 +1012,7 @@ function KeybindingKeyControl({
           aria-label={gt`Edit shortcut for ${{ command: commandLabel(row.command, m) }}: ${{
             shortcut: row.isUnassigned
               ? gt({ context: "keyboard shortcut with no key assigned" })`Unassigned`
-              : formatShortcutLabel(row.binding.shortcut),
+              : row.steps.map((step) => keySequenceStepLabel(step, leaderLabel)).join(" "),
           }}`}
           className={cn(
             "inline-flex h-8 cursor-pointer items-center rounded-md border border-transparent px-1.5 sm:h-7 outline-none transition-colors hover:border-border/70 hover:bg-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/24",
@@ -922,24 +1024,30 @@ function KeybindingKeyControl({
               <T context="keyboard shortcut with no key assigned">Unassigned</T>
             </span>
           ) : (
-            <KeybindingPill shortcut={row.binding.shortcut} />
+            <KeybindingStepsPill steps={row.steps} />
           )}
         </button>
       ) : (
-        <Input
-          data-keybinding-capture=""
-          autoFocus={isRecording}
-          aria-label={gt`Keybinding for ${{ command: commandLabel(row.command, m) }}`}
-          value={isRecording ? "" : keyDraft}
-          placeholder={isRecording ? gt`Press shortcut` : gt`Unassigned`}
-          size="sm"
-          font="mono"
-          className="w-44"
-          onFocus={() => setDraft({ isRecording: true })}
-          onBlur={() => setDraft({ isRecording: false })}
-          onChange={(event) => setKeyDraft(event.currentTarget.value)}
-          onKeyDown={captureKeybinding}
-        />
+        <>
+          <Input
+            ref={keyInputRef}
+            data-keybinding-capture=""
+            autoFocus={isRecording}
+            aria-label={gt`Keybinding for ${{ command: commandLabel(row.command, m) }}`}
+            value={recordingFieldValue(editor)}
+            placeholder={isRecording ? gt`Press shortcut` : gt`Unassigned`}
+            size="sm"
+            font="mono"
+            className="w-44"
+            onFocus={() => setDraft({ isRecording: true })}
+            onBlur={() => setDraft({ isRecording: false, isAppending: false })}
+            onChange={(event) => setKeyDraft(event.currentTarget.value)}
+            onKeyDown={captureKeybinding}
+          />
+          {canAddStep(row.command, keyDraft, isRecording) ? (
+            <ThenStepButton onActivate={startAppend} />
+          ) : null}
+        </>
       )}
     </>
   );
@@ -1066,7 +1174,8 @@ function KeybindingRowTitle({ row }: { row: KeybindingRow }) {
   return (
     <SharedTooltipTrigger render={<span className="flex items-center gap-2" />} label={row.command}>
       {commandLabel(row.command, m)}
-      <KeybindingSourceBadge source={row.source} />
+      {/* The leader has no default, so "Custom" says nothing there. */}
+      {row.command === "leader" ? null : <KeybindingSourceBadge source={row.source} />}
     </SharedTooltipTrigger>
   );
 }
@@ -1132,7 +1241,7 @@ function KeybindingSettingsRow(props: KeybindingRowProps) {
       }
       control={
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <KeybindingConflictWarning labels={editor.conflictLabels} />
+          <KeybindingConflictWarning conflicts={editor.conflicts} />
           <KeybindingHoverRowMenu
             row={row}
             isSaving={isSaving}
@@ -1155,27 +1264,26 @@ function KeybindingSettingsRow(props: KeybindingRowProps) {
 function useNewKeybindingDraft({
   allRows,
   onSave,
+  command = "",
 }: {
   allRows: ReadonlyArray<KeybindingRow>;
   onSave: (input: ServerUpsertKeybindingInput) => void;
+  command?: KeybindingCommand | "";
 }) {
   const m = useMessages();
-  const [commandDraft, setCommandDraft] = useState<KeybindingCommand | "">("");
+  const [commandDraft, setCommandDraft] = useState<KeybindingCommand | "">(command);
   const [draft, setDraft] = useReducer(keybindingRowDraftReducer, {
     keyDraft: "",
     whenDraft: undefined,
     isRecording: false,
+    isAppending: false,
     isWhenDraftValid: true,
   });
-  const { keyDraft, whenDraft, isRecording, isWhenDraftValid } = draft;
+  const { keyDraft, whenDraft, isRecording, isAppending, isWhenDraftValid } = draft;
   const whenDraftExpression = whenAstToExpression(whenDraft);
-  const conflictLabels = keybindingConflictLabels(
+  const conflicts = keybindingConflicts(
     allRows,
-    {
-      rowId: "new",
-      key: keyDraft,
-      when: whenDraftExpression,
-    },
+    { rowId: "new", command: commandDraft || undefined, key: keyDraft, when: whenDraftExpression },
     navigator.platform,
     m,
   );
@@ -1186,7 +1294,7 @@ function useNewKeybindingDraft({
     if (!commandDraft) return;
     onSave({
       command: commandDraft,
-      key: keyDraft,
+      key: keybindingKeyValue(keyDraft),
       ...(whenDraftExpression.trim().length > 0 ? { when: whenDraftExpression } : {}),
     });
   };
@@ -1196,6 +1304,10 @@ function useNewKeybindingDraft({
     event.preventDefault();
     // An unhandled Escape closes the settings page.
     if (event.key === "Escape") event.stopPropagation();
+    if (isBareEscape(event) && isAppending) {
+      setDraft({ isRecording: false, isAppending: false });
+      return;
+    }
     if (isBareEscape(event)) {
       setDraft({ keyDraft: "", isRecording: false });
       event.currentTarget.blur();
@@ -1205,7 +1317,16 @@ function useNewKeybindingDraft({
       layoutCharacter: true,
     });
     if (!next) return;
-    setDraft({ keyDraft: next, isRecording: false });
+    setDraft({
+      keyDraft: isAppending ? appendKeybindingStep(keyDraft, next, leaderShortcut(allRows)) : next,
+      isRecording: false,
+      isAppending: false,
+    });
+  };
+
+  const startAppend = (field: HTMLInputElement | null) => {
+    flushSync(() => setDraft({ isRecording: true, isAppending: true }));
+    field?.focus();
   };
 
   return {
@@ -1215,11 +1336,13 @@ function useNewKeybindingDraft({
     whenDraft,
     whenDraftExpression,
     isRecording,
-    conflictLabels,
+    isAppending,
+    conflicts,
     commandLabelText,
     canSave,
     setDraft,
     save,
+    startAppend,
     captureKeybinding,
   };
 }
@@ -1319,25 +1442,32 @@ function NewKeybindingKeyInput({
   className?: string | undefined;
 }) {
   const gt = useGT();
+  const fieldRef = useRef<HTMLInputElement>(null);
   return (
-    <Input
-      data-keybinding-capture=""
-      autoFocus={autoFocus}
-      aria-label={
-        draft.commandLabelText === null
-          ? gt`Keybinding for new keybinding`
-          : gt`Keybinding for ${{ command: draft.commandLabelText }}`
-      }
-      value={draft.isRecording ? "" : draft.keyDraft}
-      placeholder={draft.isRecording ? gt`Press shortcut` : gt`Unassigned`}
-      size="sm"
-      font="mono"
-      className={className}
-      onFocus={() => draft.setDraft({ isRecording: true })}
-      onBlur={() => draft.setDraft({ isRecording: false })}
-      onChange={(event) => draft.setDraft({ keyDraft: event.currentTarget.value })}
-      onKeyDown={draft.captureKeybinding}
-    />
+    <>
+      <Input
+        ref={fieldRef}
+        data-keybinding-capture=""
+        autoFocus={autoFocus}
+        aria-label={
+          draft.commandLabelText === null
+            ? gt`Keybinding for new keybinding`
+            : gt`Keybinding for ${{ command: draft.commandLabelText }}`
+        }
+        value={recordingFieldValue(draft)}
+        placeholder={draft.isRecording ? gt`Press shortcut` : gt`Unassigned`}
+        size="sm"
+        font="mono"
+        className={className}
+        onFocus={() => draft.setDraft({ isRecording: true })}
+        onBlur={() => draft.setDraft({ isRecording: false, isAppending: false })}
+        onChange={(event) => draft.setDraft({ keyDraft: event.currentTarget.value })}
+        onKeyDown={draft.captureKeybinding}
+      />
+      {canAddStep(draft.commandDraft, draft.keyDraft, draft.isRecording) ? (
+        <ThenStepButton onActivate={() => draft.startAppend(fieldRef.current)} />
+      ) : null}
+    </>
   );
 }
 
@@ -1421,7 +1551,7 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
             allRows={allRows}
             className="w-56"
           />
-          <KeybindingConflictWarning labels={draft.conflictLabels} />
+          <KeybindingConflictWarning conflicts={draft.conflicts} />
           <NewKeybindingKeyInput draft={draft} className="w-44" />
           <Button size="sm" disabled={isSaving || !draft.canSave} onClick={draft.save}>
             {isSaving ? gt`Saving` : gt({ context: "verb" })`Save`}
@@ -1455,6 +1585,140 @@ function KeybindingsGroups(props: KeybindingsGroupsProps) {
       ))}
     </SettingsSection>
   ));
+}
+
+function LeaderKeyUnsetRow({
+  allRows,
+  isSaving,
+  onSave,
+}: {
+  allRows: ReadonlyArray<KeybindingRow>;
+  isSaving: boolean;
+  onSave: (input: ServerUpsertKeybindingInput) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const draft = useNewKeybindingDraft({ allRows, onSave, command: "leader" });
+  return (
+    <SettingsRow
+      id={keybindingSearchAnchorId("leader")}
+      className="rounded-none"
+      title={commandLabel("leader", m)}
+      description={gt`Not set. Key sequences that start with Leader stay off until you set one.`}
+      control={
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <KeybindingConflictWarning conflicts={draft.conflicts} />
+          {draft.keyDraft.trim().length > 0 ? (
+            <Button size="sm" disabled={isSaving || !draft.canSave} onClick={draft.save}>
+              {isSaving ? gt`Saving` : gt({ context: "verb" })`Save`}
+            </Button>
+          ) : null}
+          <NewKeybindingKeyInput draft={draft} className="w-44" />
+        </div>
+      }
+    />
+  );
+}
+
+function SequenceTimeoutRow() {
+  const gt = useGT();
+  const saved = useScopedSettings((settings) => settings.keybindingSequenceTimeoutMs);
+  const updateSettings = useUpdateScopedSettings();
+  const [draft, setDraft] = useState<string | null>(null);
+  const defaultTimeout = DEFAULT_SERVER_SETTINGS.keybindingSequenceTimeoutMs;
+
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const next = Number(draft);
+    if (
+      draft.trim() === "" ||
+      !Number.isInteger(next) ||
+      next < MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS ||
+      next > MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS ||
+      next === saved
+    )
+      return;
+    updateSettings({ keybindingSequenceTimeoutMs: next });
+  };
+
+  return (
+    <SettingsRow
+      id="keybinding-sequence-timeout"
+      serverScoped
+      settingKeys={["keybindingSequenceTimeoutMs"]}
+      className="rounded-none"
+      title={gt`Sequence timeout`}
+      description={gt`How long T3 Code waits for the next key of a sequence, in milliseconds.`}
+      resetAction={
+        saved !== defaultTimeout ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset sequence timeout to default`}
+            onClick={() => updateSettings({ keybindingSequenceTimeoutMs: defaultTimeout })}
+          />
+        ) : null
+      }
+      control={
+        <Input
+          size="sm"
+          type="number"
+          min={MIN_KEYBINDING_SEQUENCE_TIMEOUT_MS}
+          max={MAX_KEYBINDING_SEQUENCE_TIMEOUT_MS}
+          step={100}
+          className="w-full sm:w-24"
+          value={draft ?? String(saved)}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") commit();
+            if (event.key === "Escape" && draft !== null) {
+              // An unhandled Escape closes the settings page, and the blur that follows would save.
+              event.preventDefault();
+              event.stopPropagation();
+              setDraft(null);
+            }
+          }}
+          aria-label={gt`Sequence timeout in milliseconds`}
+        />
+      }
+    />
+  );
+}
+
+function KeySequenceSettingsSection({
+  leaderRows,
+  anchorIds,
+  savingCommand,
+  ...rowActions
+}: KeybindingRowActions & {
+  leaderRows: ReadonlyArray<KeybindingRow>;
+  anchorIds: ReadonlyMap<string, string>;
+  savingCommand: KeybindingCommand | null;
+}) {
+  const gt = useGT();
+  return (
+    <SettingsSection id="keybindings-sequences" title={gt`Key sequences`}>
+      {leaderRows.length > 0 ? (
+        leaderRows.map((row) => (
+          <KeybindingSettingsRow
+            key={row.id}
+            row={row}
+            anchorId={anchorIds.get(row.id)}
+            isSaving={savingCommand === row.command}
+            {...rowActions}
+          />
+        ))
+      ) : (
+        <LeaderKeyUnsetRow
+          allRows={rowActions.allRows}
+          isSaving={savingCommand === "leader"}
+          onSave={rowActions.onSave}
+        />
+      )}
+      <SequenceTimeoutRow />
+    </SettingsSection>
+  );
 }
 
 function KeybindingsGroupsSkeleton() {
@@ -1554,7 +1818,10 @@ export function KeybindingsSettingsPanel() {
   const whenVariables = buildWhenVariableOptions();
   const { commandOptions, allRows } = useKeybindingCatalog();
   const rows = filterKeybindingRows(allRows, query, m);
-  const groups = groupKeybindingRows(rows);
+  const leaderRows = rows.filter((row) => row.command === "leader");
+  const showSequenceSection =
+    query.trim().length === 0 || leaderRows.length > 0 || commandMatchesQuery("leader", query, m);
+  const groups = groupKeybindingRows(rows.filter((row) => row.command !== "leader"));
   // Building every row takes a long frame, so the page opens at once and the list fills in
   // without blocking input. A search the user types renders the same way.
   const shownGroups = useDeferredValue(groups, null);
@@ -1755,9 +2022,18 @@ export function KeybindingsSettingsPanel() {
           </SettingsGroup>
         ) : null}
 
+        {showSequenceSection ? (
+          <KeySequenceSettingsSection
+            leaderRows={leaderRows}
+            anchorIds={anchorIds}
+            savingCommand={savingCommand}
+            {...rowActions}
+          />
+        ) : null}
+
         {shownGroups === null ? (
           <KeybindingsGroupsSkeleton />
-        ) : shownGroups.length > 0 ? (
+        ) : shownGroups.length > 0 || showSequenceSection ? (
           <KeybindingsGroups
             groups={shownGroups}
             anchorIds={anchorIds}

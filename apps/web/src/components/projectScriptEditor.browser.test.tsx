@@ -106,6 +106,27 @@ describe("project action editor keybinding capture", () => {
     await expect.element(field).toHaveValue("shift+esc");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("records a key sequence with then…, where Escape cancels only the step", async () => {
+    setup();
+    await using screen = await render(null);
+    await open(screen, { scriptId: null, initial: EMPTY_PROJECT_SCRIPT_INPUT });
+    const field = page.getByLabelText("Keybinding");
+    await field.click();
+
+    const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${mod}>}x{/${mod}}`);
+    await page.getByRole("button", { name: "then…" }).click();
+    await expect.element(field).toHaveFocus();
+    await expect.element(field).toHaveValue("mod+x …");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(field).toHaveValue("mod+x");
+    expect(onClose).not.toHaveBeenCalled();
+
+    await page.getByRole("button", { name: "then…" }).click();
+    await userEvent.keyboard("t");
+    await expect.element(field).toHaveValue("mod+x t");
+  });
 });
 
 describe("project action editor delete", () => {

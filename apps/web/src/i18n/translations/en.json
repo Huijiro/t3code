@@ -23043,5 +23043,18 @@
   "1d0c0c1419decff5": "Pin",
   "aefb74928bd5de6a": "Settle",
   "4412f47232ce48f8": "Hand off",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Leader key",
+  "4e79e8f18d75c9fc": "then…",
+  "dc56cb9a9b4c81a4": ["Never fires: ", ["command"], " starts with the same keys."],
+  "2933151e4a118ccc": ["Never fires: ", ["commands"], " start with the same keys."],
+  "836b91678ccb49e6": "Starts with the leader key, but no leader key is set.",
+  "2f4ca0ca3d4862be": "Not set. Key sequences that start with Leader stay off until you set one.",
+  "9a8557f58ebc47b1": "Sequence timeout",
+  "813f6b26a12f54f9": "How long T3 Code waits for the next key of a sequence, in milliseconds.",
+  "f3f778d343e5b453": "Reset sequence timeout to default",
+  "9148d689b6311998": "Sequence timeout in milliseconds",
+  "89eb7ca7a316736e": "Key sequences",
+  "039c9f08caba0130": "T3 Code waits for the rest of the longer sequence instead.",
+  "62f12801de93fc01": "key sequence leader wait delay milliseconds"
 }

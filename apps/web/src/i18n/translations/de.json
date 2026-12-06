@@ -23413,5 +23413,18 @@
   "1d0c0c1419decff5": "Anheften",
   "aefb74928bd5de6a": "Erledigen",
   "4412f47232ce48f8": "Übergeben",
-  "5a9514bb0df366db": "Leader"
+  "5a9514bb0df366db": "Leader",
+  "aaf0203b58d931eb": "Leader-Taste",
+  "4e79e8f18d75c9fc": "dann…",
+  "dc56cb9a9b4c81a4": ["Wird nie ausgelöst: ", ["command"], " beginnt mit denselben Tasten."],
+  "2933151e4a118ccc": ["Wird nie ausgelöst: ", ["commands"], " beginnen mit denselben Tasten."],
+  "836b91678ccb49e6": "Beginnt mit der Leader-Taste, aber es ist keine Leader-Taste festgelegt.",
+  "2f4ca0ca3d4862be": "Nicht festgelegt. Tastenfolgen, die mit Leader beginnen, bleiben aus, bis du eine festlegst.",
+  "9a8557f58ebc47b1": "Zeitlimit für Tastenfolgen",
+  "813f6b26a12f54f9": "Wie lange T3 Code auf die nächste Taste einer Tastenfolge wartet, in Millisekunden.",
+  "f3f778d343e5b453": "Zeitlimit für Tastenfolgen auf Standard zurücksetzen",
+  "9148d689b6311998": "Zeitlimit für Tastenfolgen in Millisekunden",
+  "89eb7ca7a316736e": "Tastenfolgen",
+  "039c9f08caba0130": "T3 Code wartet stattdessen auf den Rest der längeren Tastenfolge.",
+  "62f12801de93fc01": "Tastenfolge Leader warten Verzögerung Millisekunden"
 }

@@ -17,10 +17,7 @@ export function KeySequenceHint() {
   const leaderLabel = gt`Leader`;
   const steps = progress?.steps.map((step) => keySequenceStepLabel(step, leaderLabel)) ?? [];
   return (
-    <div
-      aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-6 z-100 flex justify-center px-4"
-    >
+    <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-100">
       {steps.length > 0 ? (
         <div className="flex items-center gap-1.5 rounded-lg border bg-popover px-2.5 py-1.5 text-popover-foreground text-xs shadow-md">
           {steps.map((label, index) => (

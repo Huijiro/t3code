@@ -491,7 +491,14 @@ export function shortcutLabelForCommand(
       : options;
   const platform = resolvePlatform(resolvedOptions);
   const shortcut = findEffectiveShortcutForCommand(keybindings, command, resolvedOptions);
-  return shortcut ? formatShortcutLabel(shortcut, platform) : null;
+  if (shortcut) return formatShortcutLabel(shortcut, platform);
+  // A chord is quicker to press, so a sequence only labels a command that has none.
+  const sequence = activeKeySequences(keybindings, resolvedOptions).findLast(
+    (candidate) => candidate.command === command,
+  );
+  return sequence
+    ? sequence.steps.map((step) => formatShortcutLabel(step, platform)).join(" → ")
+    : null;
 }
 
 export function threadJumpCommandForIndex(index: number): ThreadJumpKeybindingCommand | null {

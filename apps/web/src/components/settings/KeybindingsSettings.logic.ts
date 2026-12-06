@@ -1,10 +1,14 @@
 import {
+  KEYBINDING_LEADER_STEP,
   STATIC_KEYBINDING_COMMANDS,
   type ClientSettings,
   type KeybindingCommand,
+  type KeybindingKey,
+  type KeybindingSequenceStep,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   type ResolvedKeybindingChordRule,
+  type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
   isKeybindingChordRule,
 } from "@t3tools/contracts";
@@ -20,8 +24,8 @@ import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import {
-  chordKeybindings,
   formatShortcutLabel,
+  keySequenceStepLabel,
   shortcutConflictKey,
   shortcutForContext,
   shortcutKeyFromEvent,
@@ -30,7 +34,6 @@ import { getKeyboardLayoutMap } from "../../keyboardLayout";
 import { isMacPlatform } from "../../lib/utils";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
-// Settings edits single chords; sequence rules are hand-written in keybindings.json for now.
 const DEFAULT_CHORD_KEYBINDINGS = DEFAULT_RESOLVED_KEYBINDINGS.filter(isKeybindingChordRule);
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
@@ -67,7 +70,8 @@ export interface KeybindingRow {
   readonly isUnassigned: boolean;
   readonly defaultKey: string | null;
   readonly defaultWhen: string;
-  readonly binding: ResolvedKeybindingChordRule;
+  readonly binding: ResolvedKeybindingRule;
+  readonly steps: ReadonlyArray<KeybindingSequenceStep>;
   readonly conflicts: ReadonlyArray<string>;
   readonly previewLabels: ReadonlyArray<string>;
 }
@@ -110,6 +114,69 @@ function shortcutToKeybindingParts(shortcut: KeybindingShortcut): ReadonlyArray<
 
 export function shortcutToKeybindingInput(shortcut: KeybindingShortcut): string {
   return shortcutToKeybindingParts(shortcut).join("+");
+}
+
+/** The steps of a rule; a chord is a one-step sequence. */
+function keybindingRuleSteps(rule: ResolvedKeybindingRule): ReadonlyArray<KeybindingSequenceStep> {
+  return isKeybindingChordRule(rule) ? [rule.shortcut] : rule.sequence;
+}
+
+// Settings edits a sequence as its steps separated by spaces ("leader mod+f"), like VS Code chords.
+export function ruleKeyInput(rule: ResolvedKeybindingRule): string {
+  return keybindingRuleSteps(rule)
+    .map((step) => (step === KEYBINDING_LEADER_STEP ? step : shortcutToKeybindingInput(step)))
+    .join(" ");
+}
+
+function keyInputSteps(key: string): ReadonlyArray<string> {
+  return key.trim().split(/\s+/).filter(Boolean);
+}
+
+/** The `key` to save: a chord string, or a list of steps for a sequence. */
+export function keybindingKeyValue(key: string): KeybindingKey {
+  const steps = keyInputSteps(key);
+  return steps.length > 1 ? steps : (steps[0] ?? "");
+}
+
+export function keyInputStepCount(key: string): number {
+  return keyInputSteps(key).length;
+}
+
+/** The chord the leader resolves to, from the last leader rule that is not switched off. */
+export function leaderShortcutForKeybindings(
+  keybindings: ResolvedKeybindingsConfig,
+): KeybindingShortcut | null {
+  const leader = keybindings.findLast(
+    (rule) =>
+      rule.command === "leader" &&
+      !(rule.whenAst?.type === "identifier" && rule.whenAst.name === "false"),
+  );
+  return leader && isKeybindingChordRule(leader) ? leader.shortcut : null;
+}
+
+export function leaderShortcut(rows: ReadonlyArray<KeybindingRow>): KeybindingShortcut | null {
+  return leaderShortcutForKeybindings(rows.map((row) => row.binding));
+}
+
+/**
+ * Adds a recorded chord as the next step. Once the key is a sequence, a step that is the current
+ * leader chord is saved as "leader", so it follows the leader if that changes.
+ */
+export function appendKeybindingStep(
+  key: string,
+  step: string,
+  leader: KeybindingShortcut | null,
+  platform = navigator.platform,
+): string {
+  const leaderKey = leader ? shortcutConflictKey(leader, platform) : null;
+  return [...keyInputSteps(key), step]
+    .map((token) => {
+      const shortcut = parseKeybindingShortcut(token);
+      return shortcut && shortcutConflictKey(shortcut, platform) === leaderKey
+        ? KEYBINDING_LEADER_STEP
+        : token;
+    })
+    .join(" ");
 }
 
 export function whenAstToExpression(node: KeybindingWhenNode | undefined): string {
@@ -166,13 +233,13 @@ export const KEYBINDING_SOURCE_LABELS = {
   Project: msg({ context: "keybinding source badge" })`Project`,
 };
 
-function sourceForBinding(binding: ResolvedKeybindingChordRule): KeybindingSource {
+function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
   if (String(binding.command).startsWith("script.")) {
     const source: KeybindingSource = "Project";
     return source;
   }
 
-  const bindingKey = shortcutToKeybindingInput(binding.shortcut);
+  const bindingKey = ruleKeyInput(binding);
   const bindingWhen = whenAstToExpression(binding.whenAst);
   const isDefault = DEFAULT_CHORD_KEYBINDINGS.some(
     (entry) =>
@@ -186,16 +253,16 @@ function sourceForBinding(binding: ResolvedKeybindingChordRule): KeybindingSourc
 }
 
 function defaultBindingForBinding(
-  binding: ResolvedKeybindingChordRule,
-  keybindings: ReadonlyArray<ResolvedKeybindingChordRule>,
+  binding: ResolvedKeybindingRule,
+  keybindings: ReadonlyArray<ResolvedKeybindingRule>,
 ): ResolvedKeybindingChordRule | undefined {
-  const bindingKey = shortcutToKeybindingInput(binding.shortcut);
+  const bindingKey = ruleKeyInput(binding);
   const bindingWhen = whenAstToExpression(binding.whenAst);
   const isBound = (entry: ResolvedKeybindingChordRule) =>
     keybindings.some(
       (other) =>
         other.command === entry.command &&
-        shortcutToKeybindingInput(other.shortcut) === shortcutToKeybindingInput(entry.shortcut) &&
+        ruleKeyInput(other) === shortcutToKeybindingInput(entry.shortcut) &&
         [whenAstToExpression(entry.whenAst), "false"].includes(whenAstToExpression(other.whenAst)),
     );
   // An edited row does not record which default it replaced; a default the command still has,
@@ -237,28 +304,67 @@ function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
   return always(leftWhen) || always(rightWhen) || leftWhen === rightWhen;
 }
 
-export function keybindingConflictLabels(
+export interface KeybindingConflicts {
+  /** Bound to the same keys. */
+  readonly conflicts: ReadonlyArray<string>;
+  /** Longer sequences that start with these keys, so these never fire. */
+  readonly hiddenBy: ReadonlyArray<string>;
+  readonly leaderUnset: boolean;
+}
+
+const NO_CONFLICTS: KeybindingConflicts = { conflicts: [], hiddenBy: [], leaderUnset: false };
+
+export function hasKeybindingConflicts(conflicts: KeybindingConflicts): boolean {
+  return conflicts.conflicts.length > 0 || conflicts.hiddenBy.length > 0 || conflicts.leaderUnset;
+}
+
+export function keybindingConflicts(
   rows: ReadonlyArray<KeybindingRow>,
-  input: { readonly rowId: string; readonly key: string; readonly when: string },
+  input: {
+    readonly rowId: string;
+    readonly command?: KeybindingCommand | undefined;
+    readonly key: string;
+    readonly when: string;
+  },
   platform = navigator.platform,
   resolve: MessageResolver = m,
-): ReadonlyArray<string> {
-  if (input.key.trim().length === 0) return [];
-  const shortcut = parseKeybindingShortcut(input.key);
-  if (!shortcut) return [];
+): KeybindingConflicts {
+  const tokens = keyInputSteps(input.key);
+  if (tokens.length === 0) return NO_CONFLICTS;
+  const steps: Array<KeybindingSequenceStep> = [];
+  for (const token of tokens) {
+    const step = token === KEYBINDING_LEADER_STEP ? token : parseKeybindingShortcut(token);
+    if (!step) return NO_CONFLICTS;
+    steps.push(step);
+  }
+  const leader = leaderShortcut(rows);
   // Compare resolved chords so mod+k and ctrl+k collide where mod is Ctrl.
-  const conflictKey = shortcutConflictKey(shortcut, platform);
-  const conflicts: Array<string> = [];
+  const stepKey = (step: KeybindingSequenceStep) =>
+    step === KEYBINDING_LEADER_STEP
+      ? leader
+        ? shortcutConflictKey(leader, platform)
+        : step
+      : shortcutConflictKey(step, platform);
+  const keys = steps.map(stepKey);
+  // The leader starts every leader sequence by design.
+  const canBeHidden = input.command !== "leader";
+  const conflicts = new Set<string>();
+  const hiddenBy = new Set<string>();
   for (const candidate of rows) {
-    if (
-      candidate.id !== input.rowId &&
-      shortcutConflictKey(candidate.binding.shortcut, platform) === conflictKey &&
-      conflictsWithWhen(candidate.when, input.when)
-    ) {
-      conflicts.push(commandLabel(candidate.command, resolve));
+    if (candidate.id === input.rowId || !conflictsWithWhen(candidate.when, input.when)) continue;
+    const candidateKeys = candidate.steps.map(stepKey);
+    if (!keys.every((key, index) => candidateKeys[index] === key)) continue;
+    if (candidateKeys.length === keys.length)
+      conflicts.add(commandLabel(candidate.command, resolve));
+    else if (canBeHidden && candidateKeys.length > keys.length) {
+      hiddenBy.add(commandLabel(candidate.command, resolve));
     }
   }
-  return [...new Set(conflicts)].toSorted();
+  return {
+    conflicts: [...conflicts].toSorted(),
+    hiddenBy: [...hiddenBy].toSorted(),
+    leaderUnset: leader === null && steps.includes(KEYBINDING_LEADER_STEP),
+  };
 }
 
 export interface KeybindingGroup {
@@ -322,22 +428,30 @@ export function groupKeybindingRows(
 }
 
 export function buildKeybindingRows(
-  allKeybindings: ResolvedKeybindingsConfig,
+  keybindings: ResolvedKeybindingsConfig,
   platform = navigator.platform,
   sendShortcut: ClientSettings["sendShortcut"] = "enter",
   resolve: MessageResolver = m,
 ): ReadonlyArray<KeybindingRow> {
-  const keybindings = chordKeybindings(allKeybindings);
   // Multiline sending can use either shortcut; settings have no active composer prompt.
   const modifierModes =
     sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];
   const previewLabels = keybindings.map(() => new Set<string>());
+  const leaderLabel = resolve(msg("Leader"));
   for (const composerRequiresModifier of modifierModes) {
     const laterBindings = new Set<string>();
     for (let index = keybindings.length - 1; index >= 0; index--) {
       const binding = keybindings[index]!;
       const when = whenAstToExpression(binding.whenAst);
       if (when === "false") continue;
+      if (!isKeybindingChordRule(binding)) {
+        previewLabels[index]!.add(
+          binding.sequence
+            .map((step) => keySequenceStepLabel(step, leaderLabel, platform))
+            .join(" "),
+        );
+        continue;
+      }
       const shortcut = shortcutForContext(binding, { composerRequiresModifier });
       const key = shortcutConflictKey(shortcut, platform);
       const conditionKey = `${key}:${when === "true" ? "" : when}`;
@@ -351,7 +465,7 @@ export function buildKeybindingRows(
   const rowsById = new Map<string, KeybindingRow>();
   for (const [index, binding] of keybindings.entries()) {
     const defaultBinding = defaultBindingForBinding(binding, keybindings);
-    const key = shortcutToKeybindingInput(binding.shortcut);
+    const key = ruleKeyInput(binding);
     const when = whenAstToExpression(binding.whenAst);
     const id = keybindingRowId(binding.command, key, when);
     rowsById.set(id, {
@@ -367,6 +481,7 @@ export function buildKeybindingRows(
       defaultKey: defaultBinding ? shortcutToKeybindingInput(defaultBinding.shortcut) : null,
       defaultWhen: whenAstToExpression(defaultBinding?.whenAst),
       binding,
+      steps: keybindingRuleSteps(binding),
       conflicts: [],
       previewLabels: [...previewLabels[index]!],
     });
@@ -374,19 +489,13 @@ export function buildKeybindingRows(
   const rows = [...rowsById.values()];
 
   const rowsWithConflicts = rows.map((row) => {
-    const conflicts = keybindingConflictLabels(
+    const { conflicts } = keybindingConflicts(
       rows,
-      {
-        rowId: row.id,
-        key: row.key,
-        when: row.when,
-      },
+      { rowId: row.id, command: row.command, key: row.key, when: row.when },
       platform,
       resolve,
     );
-    return conflicts.length > 0
-      ? Object.assign({}, row, { conflicts: [...new Set(conflicts)].toSorted() })
-      : row;
+    return conflicts.length > 0 ? Object.assign({}, row, { conflicts }) : row;
   });
 
   rowsWithConflicts.sort((left, right) => {
@@ -425,7 +534,9 @@ export function filterKeybindingRows(
       matches(commandLabel(row.command, resolve)) ||
       matches(row.key) ||
       // The row shows the platform label ("Ctrl+K"), not the stored "mod+k".
-      matches(formatShortcutLabel(row.binding.shortcut, platform)) ||
+      row.steps.some(
+        (step) => step !== KEYBINDING_LEADER_STEP && matches(formatShortcutLabel(step, platform)),
+      ) ||
       matches(row.when) ||
       matches(row.source) ||
       (row.source !== "Default" && matches(resolve(KEYBINDING_SOURCE_LABELS[row.source])))
@@ -493,6 +604,7 @@ export function buildKeybindingCommandOptions(
 }
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
+  leader: msg("Leader key"),
   "workspace.focusNext": msg("Focus Next Workspace Area"),
   "workspace.focusPrevious": msg("Focus Previous Workspace Area"),
   "composer.sendAlternate": msg("Composer: Opposite Queue or Steer Action"),

@@ -372,6 +372,27 @@ describe("chat/editor shortcuts", () => {
       }),
     );
   });
+
+  it("labels a command by its key sequence only when it has no single shortcut", () => {
+    const bindings = compileResolvedKeybindingsConfig([
+      { key: "ctrl+space", command: "leader" },
+      { key: ["leader", "f"], command: "filePicker.toggle" },
+      { key: "mod+p", command: "filePicker.toggle" },
+      { key: ["leader", "g", "s"], command: "projectSearch.toggle" },
+    ]);
+    const label = (command: KeybindingCommand) =>
+      shortcutLabelForCommand(bindings, command, "Linux x86_64");
+
+    assert.strictEqual(label("filePicker.toggle"), "Ctrl+P");
+    assert.strictEqual(label("projectSearch.toggle"), "Ctrl+Space → G → S");
+    assert.isNull(
+      shortcutLabelForCommand(
+        bindings.filter((binding) => binding.command !== "leader"),
+        "projectSearch.toggle",
+        "Linux x86_64",
+      ),
+    );
+  });
 });
 
 describe("cross-command precedence", () => {
