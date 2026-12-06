@@ -13982,11 +13982,11 @@
   "c582e63ceef6b938": "Kontrollskript (valfritt)",
   "88ce790ab2ad728f": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0.",
   "b751a2090c6d9411": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0.",
-  "926e7b91c75f13d4": "References",
-  "5ed0ea95933db243": "No matching references.",
-  "78f146955e22a7d7": "open",
-  "023c7ab8745390e6": "closed",
-  "915fc876df6321bf": "open",
-  "cf4a220b9d80c0dd": "closed",
-  "71f63ba55f7ce605": "References are unavailable for this project."
+  "926e7b91c75f13d4": "Referenser",
+  "5ed0ea95933db243": "Inga matchande referenser.",
+  "78f146955e22a7d7": "öppet",
+  "023c7ab8745390e6": "stängt",
+  "915fc876df6321bf": "öppen",
+  "cf4a220b9d80c0dd": "stängd",
+  "71f63ba55f7ce605": "Referenser är inte tillgängliga för det här projektet."
 }

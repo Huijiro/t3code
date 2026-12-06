@@ -12970,11 +12970,11 @@
   "c582e63ceef6b938": "门控脚本（可选）",
   "88ce790ab2ad728f": "在每次计划运行前执行。仅当它以 0 退出时才启动代理。",
   "b751a2090c6d9411": "在每次计划运行前执行。仅当它以 0 退出时才启动代理。",
-  "926e7b91c75f13d4": "References",
-  "5ed0ea95933db243": "No matching references.",
-  "78f146955e22a7d7": "open",
-  "023c7ab8745390e6": "closed",
-  "915fc876df6321bf": "open",
-  "cf4a220b9d80c0dd": "closed",
-  "71f63ba55f7ce605": "References are unavailable for this project."
+  "926e7b91c75f13d4": "引用",
+  "5ed0ea95933db243": "没有匹配的引用。",
+  "78f146955e22a7d7": "开放",
+  "023c7ab8745390e6": "已关闭",
+  "915fc876df6321bf": "开放",
+  "cf4a220b9d80c0dd": "已关闭",
+  "71f63ba55f7ce605": "此项目无法使用引用。"
 }
