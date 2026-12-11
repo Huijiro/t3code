@@ -47,11 +47,14 @@ import {
   Textarea,
   text,
   truncate,
+  wrap,
 } from "tui";
 
 import { createAtomView } from "./atomBridge.ts";
 import { createFeedRenderer, entryCopyText, entryToggles } from "./feed.ts";
 import { type Marker, markerGlyph } from "./icons.ts";
+import { createDraftStore } from "./drafts.ts";
+import { createThreadOutbox, queuedKey, type QueuedThread } from "./outbox.ts";
 import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
@@ -93,7 +96,10 @@ interface NewThreadDraft {
   group: ThreadGroup | null;
 }
 
-type Open = { readonly kind: "thread"; readonly ref: ThreadRef } | { readonly kind: "draft" };
+type Open =
+  | { readonly kind: "thread"; readonly ref: ThreadRef }
+  | { readonly kind: "draft" }
+  | { readonly kind: "queued"; readonly threadId: ThreadId };
 
 const refOf = (thread: EnvironmentThreadShell): ThreadRef => ({
   environmentId: thread.environmentId,
@@ -154,13 +160,16 @@ export function mountApp<A extends AppHandle>(
   let redraw = () => {};
   const atoms = createAtomView(registry, () => redraw());
   const feeds = createFeedRenderer();
+  const outbox = createThreadOutbox(() => redraw());
+  const drafts = createDraftStore();
+  let savedDrafts = "";
 
   const ui = {
     open: null as Open | null,
     sidebarKey: null as string | null,
     collapsed: new Set<string>(INITIALLY_COLLAPSED),
     marked: new Set<string>(),
-    composer: new Map<string, string>(),
+    composer: new Map<string, string>(Object.entries(drafts.loaded.composer)),
     feedCursor: new Map<string, number>(),
     feedOffset: new Map<string, number>(),
     expanded: new Set<string>(),
@@ -168,7 +177,7 @@ export function mountApp<A extends AppHandle>(
     notice: "",
     picker: null as Picker | null,
     undo: null as { label: string; at: number; run: () => Promise<unknown> } | null,
-    draft: null as NewThreadDraft | null,
+    draft: drafts.loaded.draft as NewThreadDraft | null,
     heldSwitches: new Map<string, ModelSelection>(),
     /** What the open thread was last marked seen for: "opened", or a finished turn. */
     visited: new Map<string, string>(),
@@ -318,48 +327,145 @@ export function mountApp<A extends AppHandle>(
       notice("No model is available on this machine.");
       return;
     }
-    const threadId = ThreadId.make(crypto.randomUUID());
-    const createdAt = new Date().toISOString();
-    const title = deriveThreadTitleSeed({ text: message, attachments: [] });
-    ui.composer.set(DRAFT_KEY, "");
     const environmentId = draft.environmentId;
-    if (!keepDrafting) {
-      ui.open = { kind: "thread", ref: { environmentId, threadId } };
-      ui.sidebarKey = threadKey({ environmentId, threadId });
-    } else beginDraft(draft);
-    const result = await runAtomCommand(registry, threadEnvironment.startTurn, {
+    const item: QueuedThread = {
       environmentId,
-      input: {
-        threadId,
-        message: {
-          messageId: MessageId.make(crypto.randomUUID()),
-          role: "user",
-          text: message,
-          attachments: [],
-        },
-        modelSelection: resolved.model,
-        titleSeed: title,
-        runtimeMode: resolved.runtimeMode,
-        interactionMode: draft.interactionMode,
-        bootstrap: {
-          createThread: {
-            projectId: resolved.project.id,
-            title,
-            modelSelection: resolved.model,
-            runtimeMode: resolved.runtimeMode,
-            interactionMode: draft.interactionMode,
-            branch: null,
-            worktreePath: null,
-            createdAt,
-            ...(draft.group && groupsEnabled(resolved.project.environmentId)
-              ? { group: draft.group }
-              : {}),
+      projectId: resolved.project.id,
+      threadId: ThreadId.make(crypto.randomUUID()),
+      messageId: MessageId.make(crypto.randomUUID()),
+      title: deriveThreadTitleSeed({ text: message, attachments: [] }),
+      text: message,
+      modelSelection: resolved.model,
+      runtimeMode: resolved.runtimeMode,
+      interactionMode: draft.interactionMode,
+      group: draft.group && groupsEnabled(environmentId) ? draft.group : null,
+      createdAt: new Date().toISOString(),
+      error: null,
+    };
+    // The queue first, so a send survives a lost connection or a closed TUI.
+    outbox.add(item);
+    ui.composer.set(DRAFT_KEY, "");
+    const connected = connectedEnvironments.has(environmentId);
+    if (keepDrafting) beginDraft(draft);
+    else if (connected) {
+      ui.open = { kind: "thread", ref: { environmentId, threadId: item.threadId } };
+      ui.sidebarKey = threadKey({ environmentId, threadId: item.threadId });
+    } else {
+      ui.open = { kind: "queued", threadId: item.threadId };
+      ui.sidebarKey = queuedKey(item);
+    }
+    if (connected) void deliver(item);
+    else {
+      notice("Queued: it starts when the machine is back.");
+      if (!keepDrafting) focus("transcript");
+    }
+  }
+
+  const delivering = new Set<ThreadId>();
+
+  /** Starts a queued thread. Its ids are fixed, so a retry can't start it twice. */
+  async function deliver(item: QueuedThread) {
+    if (delivering.has(item.threadId)) return;
+    delivering.add(item.threadId);
+    const result = await runAtomCommand(
+      registry,
+      threadEnvironment.startTurn,
+      {
+        environmentId: item.environmentId,
+        input: {
+          threadId: item.threadId,
+          message: { messageId: item.messageId, role: "user", text: item.text, attachments: [] },
+          modelSelection: item.modelSelection,
+          titleSeed: item.title,
+          runtimeMode: item.runtimeMode,
+          interactionMode: item.interactionMode,
+          bootstrap: {
+            createThread: {
+              projectId: item.projectId,
+              title: item.title,
+              modelSelection: item.modelSelection,
+              runtimeMode: item.runtimeMode,
+              interactionMode: item.interactionMode,
+              branch: null,
+              worktreePath: null,
+              createdAt: item.createdAt,
+              ...(item.group ? { group: item.group } : {}),
+            },
           },
+          createdAt: item.createdAt,
         },
-        createdAt,
       },
-    });
-    notice(result._tag === "Success" ? "" : "The thread could not be started.");
+      { reportFailure: false },
+    );
+    delivering.delete(item.threadId);
+    if (result._tag === "Success") started(item);
+    // Offline again: it waits for the next connection. Otherwise the machine refused it.
+    else if (connectedEnvironments.has(item.environmentId)) {
+      outbox.update(item.threadId, { error: "The machine refused to start it." });
+      notice(`"${truncate(item.title, 30)}" could not start · r retries it`);
+    }
+    redraw();
+  }
+
+  function started(item: QueuedThread) {
+    outbox.remove(item.threadId);
+    if (ui.open?.kind === "queued" && ui.open.threadId === item.threadId) {
+      ui.open = {
+        kind: "thread",
+        ref: { environmentId: item.environmentId, threadId: item.threadId },
+      };
+    }
+  }
+
+  /** Each frame: start what waits for a machine that is now connected; drop what has started. */
+  function drainOutbox() {
+    for (const item of outbox.list()) {
+      const exists = threads.some(
+        (thread) => thread.environmentId === item.environmentId && thread.id === item.threadId,
+      );
+      if (exists) {
+        started(item);
+        continue;
+      }
+      if (item.error === null && connectedEnvironments.has(item.environmentId)) void deliver(item);
+    }
+  }
+
+  function queuedItem(threadId: ThreadId) {
+    return outbox.list().find((item) => item.threadId === threadId) ?? null;
+  }
+
+  function retryQueued(item: QueuedThread) {
+    outbox.update(item.threadId, { error: null });
+    if (connectedEnvironments.has(item.environmentId)) void deliver({ ...item, error: null });
+    else notice("It starts when the machine is back.");
+  }
+
+  /** Back into a draft with its settings and text, out of the queue. */
+  function editQueued(item: QueuedThread) {
+    outbox.remove(item.threadId);
+    ui.draft = {
+      environmentId: item.environmentId,
+      projectId: item.projectId,
+      modelSelection: item.modelSelection,
+      runtimeMode: item.runtimeMode,
+      interactionMode: item.interactionMode,
+      group: item.group,
+    };
+    ui.composer.set(DRAFT_KEY, item.text);
+    ui.open = { kind: "draft" };
+    focus("composer");
+  }
+
+  function discardQueued(item: QueuedThread) {
+    outbox.remove(item.threadId);
+    ui.open = null;
+    ui.undo = {
+      label: `Discarded "${truncate(item.title, 30)}"`,
+      at: Date.now(),
+      run: async () => outbox.add(item),
+    };
+    notice(`Discarded "${truncate(item.title, 30)}" · leader u undoes`);
   }
 
   async function send(thread: EnvironmentThreadShell, message: string) {
@@ -939,7 +1045,7 @@ export function mountApp<A extends AppHandle>(
         if (pending.length > 0) app!.focus(CARD_ID);
         else notice("Nothing is waiting on this thread.");
       },
-      c: () => beginDraft(),
+      c: () => beginDraft(ui.draft),
       g: groupMenu,
       m: modelPicker,
       n: nextNeedingYou,
@@ -1021,6 +1127,7 @@ export function mountApp<A extends AppHandle>(
       if (!row) return;
       ui.sidebarKey = row.key;
       if (row.kind === "thread") show(row.shell);
+      if (row.kind === "queued") ui.open = { kind: "queued", threadId: row.item.threadId };
     };
     if (matchesShortcut(key, "down") || ch === "j") moveTo(at + 1);
     else if (matchesShortcut(key, "up") || ch === "k") moveTo(at - 1);
@@ -1030,6 +1137,7 @@ export function mountApp<A extends AppHandle>(
       const row = sidebarRows[at];
       if (!row) return false;
       if (row.kind === "thread") app!.focus("composer");
+      else if (row.kind === "queued") app!.focus("transcript");
       else if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
       else ui.collapsed.add(row.key);
     } else if (ch === "x") {
@@ -1128,6 +1236,26 @@ export function mountApp<A extends AppHandle>(
           );
           return;
         }
+        if (row.kind === "queued") {
+          if (ui.open?.kind === "queued" && ui.open.threadId === row.item.threadId) {
+            text(frame, line.x, y, "▌", { ...on, ...frame.theme.primary });
+          }
+          const failed = row.item.error !== null;
+          text(frame, inner.x, y, failed ? "✗" : "◷", {
+            ...on,
+            ...(failed ? frame.theme.destructive : frame.theme.warning),
+          });
+          drawSpread(
+            frame,
+            { ...inner, x: inner.x + 2, columns: inner.columns - 2 },
+            y,
+            row.item.title,
+            on,
+            failed ? "failed" : "waiting",
+            { ...on, ...muted },
+          );
+          return;
+        }
         const indent = row.depth * 2;
         if (ui.marked.has(row.key)) text(frame, line.x, y, "✓", { ...on, ...frame.theme.primary });
         else if (isOpen) text(frame, line.x, y, "▌", { ...on, ...frame.theme.primary });
@@ -1201,7 +1329,11 @@ export function mountApp<A extends AppHandle>(
             frame,
             rect.x,
             rect.y,
-            feed.status === "live" ? "No messages yet." : `Loading (${feed.status})…`,
+            feed.status === "live"
+              ? "No messages yet."
+              : connectedEnvironments.has(thread.environmentId)
+                ? "Loading…"
+                : "Not on this device yet. It loads when the server reconnects.",
             frame.theme.muted,
           );
           return;
@@ -1520,6 +1652,85 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
+  /** A new thread that hasn't started: why, and what you can do about it. */
+  function drawQueued(frame: Frame, rect: Rect, item: QueuedThread) {
+    pending = [];
+    const environmentLabel = registry
+      .get(connectionSummaryAtom)
+      .environments.find((environment) => environment.environmentId === item.environmentId)?.label;
+    const [title, rule, body, status] = cut(rect, "rows", [1, 1, -1, 1]);
+    const failed = item.error !== null;
+    text(
+      frame,
+      title.x + 1,
+      title.y,
+      failed ? "✗" : "◷",
+      failed ? frame.theme.destructive : frame.theme.warning,
+    );
+    drawSpread(
+      frame,
+      { ...title, x: title.x + 3, columns: title.columns - 4 },
+      title.y,
+      item.title,
+      { bold: true },
+      [project(item.environmentId, item.projectId)?.title, environmentLabel]
+        .filter(Boolean)
+        .join(" · "),
+      frame.theme.muted,
+    );
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    const keys = (key: Key) => {
+      const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
+      if (ch === "r") retryQueued(item);
+      else if (ch === "e") editQueued(item);
+      else if (ch === "d") discardQueued(item);
+      else if (ch === "h") app!.focus("sidebar");
+      else return false;
+      redraw();
+      return true;
+    };
+    pane(frame, body, { id: "transcript", tabIndex: 2, keys }, () => {
+      const left = body.x + 2;
+      const columns = body.columns - 4;
+      const state = failed
+        ? `Couldn't start: ${item.error}`
+        : delivering.has(item.threadId)
+          ? "Starting…"
+          : connectedEnvironments.has(item.environmentId)
+            ? "Starting soon…"
+            : `Waiting for ${environmentLabel ?? "its machine"} to connect. It starts by itself.`;
+      text(
+        frame,
+        left,
+        body.y + 1,
+        truncate(state, columns),
+        failed ? frame.theme.destructive : frame.theme.warning,
+      );
+      drawHints(frame, left, body.y + 2, columns, [
+        ["r", "retry now"],
+        ["e", "edit as a draft"],
+        ["d", "discard"],
+      ]);
+      const raised = surface(frame);
+      const lines = wrap(item.text, Math.max(1, columns - 2)).slice(0, Math.max(0, body.rows - 6));
+      lines.forEach((line, index) => {
+        const y = body.y + 4 + index;
+        if (raised) paint(frame, { x: left, y, columns, rows: 1 }, raised);
+        text(frame, left, y, "▌", { ...raised, ...frame.theme.primary });
+        text(frame, left + 2, y, line, raised ?? {});
+      });
+    });
+    drawStatus(
+      frame,
+      status,
+      item.modelSelection,
+      item.environmentId,
+      item.projectId,
+      item.runtimeMode,
+      item.interactionMode,
+    );
+  }
+
   function drawPairing(frame: Frame) {
     const muted = frame.theme.muted;
     const [, title, hint, field, , status] = cut(frame.rect, "rows", [-1, 2, 2, 1, 1, -1]);
@@ -1529,7 +1740,7 @@ export function mountApp<A extends AppHandle>(
       2,
       hint.y,
       truncate(
-        "No T3 Code server is running here. Paste a pairing URL from `t3 pair` and press enter.",
+        "No T3 Code server is running here. Start one and this connects, or paste a pairing URL from `t3 pair` and press enter.",
         frame.rect.columns - 4,
       ),
       muted,
@@ -1600,7 +1811,7 @@ export function mountApp<A extends AppHandle>(
         frame,
         x,
         rect.y,
-        ` ${environment.label}${connected ? "" : ` ${environment.phase}`}`,
+        ` ${environment.label}${connected ? "" : ` ${environment.phase === "backoff" ? "reconnecting" : environment.phase}`}`,
         { ...on, ...frame.theme.muted },
       );
     }
@@ -1664,20 +1875,28 @@ export function mountApp<A extends AppHandle>(
               ["i", "compose"],
               ["ctrl+p", "palette"],
             ]
-          : isFocused("transcript")
+          : isFocused("transcript") && ui.open?.kind === "queued"
             ? [
-                ["j/k", "entries"],
-                ["enter", "expand"],
-                ["y", "copy"],
-                ["ctrl+d/u", "page"],
+                ["r", "retry"],
+                ["e", "edit"],
+                ["d", "discard"],
                 ["h", "sidebar"],
-                ["space", "leader"],
-                ["i", "compose"],
-              ]
-            : [
-                ["space", "leader"],
                 ["ctrl+p", "palette"],
-              ];
+              ]
+            : isFocused("transcript")
+              ? [
+                  ["j/k", "entries"],
+                  ["enter", "expand"],
+                  ["y", "copy"],
+                  ["ctrl+d/u", "page"],
+                  ["h", "sidebar"],
+                  ["space", "leader"],
+                  ["i", "compose"],
+                ]
+              : [
+                  ["space", "leader"],
+                  ["ctrl+p", "palette"],
+                ];
     drawHints(frame, x, rect.y, columns, hints);
   }
 
@@ -1699,9 +1918,11 @@ export function mountApp<A extends AppHandle>(
       delegatedUnderParent: atoms.get(threadShells.delegatedUnderParentAtom),
       now: new Date().toISOString(),
       collapsed: ui.collapsed,
+      queued: outbox.list(),
     });
     sidebarRows = built.rows;
     order = built.order;
+    drainOutbox();
     if (ui.open === null && order[0]) show(order[0]);
     if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
 
@@ -1714,7 +1935,9 @@ export function mountApp<A extends AppHandle>(
       for (let y = gap.y; y < gap.y + gap.rows; y++) text(frame, gap.x, y, "│", frame.theme.muted);
       const mainRect = { ...main, x: main.x + 1, columns: main.columns - 2 };
       const thread = openThread();
+      const queued = ui.open?.kind === "queued" ? queuedItem(ui.open.threadId) : null;
       if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
+      else if (queued) drawQueued(frame, mainRect, queued);
       else if (thread) drawThread(frame, mainRect, thread);
       else if (ui.open?.kind === "thread") {
         pending = [];
@@ -1744,6 +1967,12 @@ export function mountApp<A extends AppHandle>(
           redraw();
         });
     });
+    // Saved when the text or the draft's settings change, not on every frame.
+    const current = JSON.stringify([[...ui.composer], ui.draft]);
+    if (current !== savedDrafts) {
+      savedDrafts = current;
+      drafts.save({ composer: Object.fromEntries(ui.composer), draft: ui.draft });
+    }
     atoms.endFrame();
   }
 
@@ -1766,6 +1995,8 @@ export function mountApp<A extends AppHandle>(
     app,
     dispose: () => {
       clearInterval(ticker);
+      outbox.dispose();
+      drafts.flush();
       atoms.dispose();
     },
   };

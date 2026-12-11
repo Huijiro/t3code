@@ -1,10 +1,13 @@
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { Command, Flag, GlobalFlag } from "effect/cli";
 import * as NodeOS from "node:os";
 
@@ -59,12 +62,17 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
       const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
         quietLogs: true,
       });
-      const open = (local?: { readonly httpBaseUrl: string; readonly token: string }) =>
+      type LocalSession = { readonly httpBaseUrl: string; readonly token: string };
+      const open = (local: {
+        readonly session?: LocalSession;
+        readonly waitForSession?: () => Promise<LocalSession>;
+      }) =>
         Effect.promise(() => import("@t3tools/tui")).pipe(
           Effect.flatMap(({ runTui }) =>
             Effect.promise(() =>
               runTui({
-                ...(local ? { local } : {}),
+                ...(local.session ? { local: local.session } : {}),
+                ...(local.waitForSession ? { waitForLocal: local.waitForSession } : {}),
                 ...(Option.isSome(flags.pair) ? { pairingUrl: flags.pair.value } : {}),
                 cwd: process.cwd(),
               }),
@@ -73,14 +81,25 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
         );
       // Pairing never opens the database, so it also works beside a server of another version.
       const code = Option.isSome(flags.pair)
-        ? yield* open()
+        ? yield* open({})
         : yield* Effect.gen(function* () {
             const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-            return yield* open(
-              Option.isSome(runtimeState)
-                ? yield* issueLocalSession(runtimeState.value.origin)
-                : undefined,
+            if (Option.isSome(runtimeState)) {
+              return yield* open({ session: yield* issueLocalSession(runtimeState.value.origin) });
+            }
+            // No server yet: the TUI opens from its cache and signs in once one starts.
+            const waitForServer = readLiveServerRuntimeState(config.serverRuntimeStatePath).pipe(
+              Effect.flatMap(Effect.fromOption),
+              // A session lives a day; a TUI left waiting longer has to be restarted anyway.
+              Effect.retry(Schedule.spaced("2 seconds").pipe(Schedule.upTo({ duration: "1 day" }))),
+              Effect.flatMap((state) => issueLocalSession(state.origin)),
             );
+            const run = Effect.runPromiseWith(
+              yield* Effect.context<
+                EnvironmentAuth.EnvironmentAuth | FileSystem.FileSystem | Scope.Scope
+              >(),
+            );
+            return yield* open({ waitForSession: () => run(waitForServer) });
           }).pipe(
             Effect.scoped,
             Effect.provide(

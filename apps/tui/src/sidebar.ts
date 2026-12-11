@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 
 import { markerFor, type Marker } from "./icons.ts";
+import { queuedKey, type QueuedThread } from "./outbox.ts";
 import { threadKey } from "./state.ts";
 
 export type SectionId = "pinned" | "active" | "working" | "snoozed" | "settled";
@@ -37,6 +38,7 @@ export type SidebarRow =
       readonly collapsed: boolean;
       readonly threads: ReadonlyArray<EnvironmentThreadShell>;
     }
+  | { readonly kind: "queued"; readonly key: string; readonly item: QueuedThread }
   | {
       readonly kind: "thread";
       readonly key: string;
@@ -83,6 +85,8 @@ export function buildSidebar(input: {
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly now: string;
   readonly collapsed: ReadonlySet<string>;
+  /** New threads waiting to start, listed above everything else. */
+  readonly queued?: ReadonlyArray<QueuedThread>;
 }): {
   readonly rows: ReadonlyArray<SidebarRow>;
   readonly order: ReadonlyArray<EnvironmentThreadShell>;
@@ -104,6 +108,20 @@ export function buildSidebar(input: {
 
   const rows: SidebarRow[] = [];
   const order: EnvironmentThreadShell[] = [];
+  const queued = input.queued ?? [];
+  if (queued.length > 0) {
+    const collapsed = input.collapsed.has("section:queued");
+    rows.push({
+      kind: "section",
+      key: "section:queued",
+      label: "Queued",
+      count: queued.length,
+      collapsed,
+    });
+    if (!collapsed) {
+      for (const item of queued) rows.push({ kind: "queued", key: queuedKey(item), item });
+    }
+  }
   const pushThread = (shell: EnvironmentThreadShell, section: SectionId, depth: number) => {
     const key = threadKey({ environmentId: shell.environmentId, threadId: shell.id });
     const { marker, unseen } = threadMarker(shell, input.now);
