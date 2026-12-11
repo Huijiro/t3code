@@ -50,8 +50,8 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import {
   defaultNewThreadModel,
   defaultNewThreadRuntimeMode,
-  newChatDraftAtom,
-} from "../../state/newChat.ts";
+} from "@t3tools/client-runtime/new-thread-defaults";
+import { newChatDraftAtom } from "../../state/newChat.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import {
   type ComposerSettings,
@@ -75,7 +75,7 @@ import {
   type ModelOption,
   optionDescriptors,
   withOption,
-} from "./modelOptions.ts";
+} from "@t3tools/client-runtime/model-options";
 import { ProviderIcon } from "./ProviderIcon.tsx";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };

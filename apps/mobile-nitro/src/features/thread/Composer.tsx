@@ -60,7 +60,7 @@ import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 
 import { openModelPicker, useModelSummary, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
-import { isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
+import { isModelSelectionUnavailable } from "@t3tools/client-runtime/model-options";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { armLiveActivityForLocalWork } from "../notifications/pushRegistration.ts";
 import type { DetailRoutes } from "../../routes.ts";

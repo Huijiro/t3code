@@ -1,25 +1,23 @@
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
   type OrchestrationMessageContext,
   ProjectId,
-  type RuntimeMode,
-  type ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
-import { buildModelOptions, findModelOption } from "../features/modelPicker/modelOptions.ts";
+import {
+  defaultNewThreadModel,
+  defaultNewThreadRuntimeMode,
+  defaultWorkspaceMode,
+  projectSettingsOf,
+} from "@t3tools/client-runtime/new-thread-defaults";
 import { armLiveActivityForLocalWork } from "../features/notifications/pushRegistration.ts";
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID } from "../platform/native.ts";
@@ -128,61 +126,6 @@ export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): v
     ...(sameProject && pullRequestReference !== undefined ? { pullRequestReference } : {}),
     ...patch,
   });
-}
-
-export function projectSettingsOf(config: ServerConfig | null, project: EnvironmentProject | null) {
-  return resolveProjectSettings(
-    config?.settings ?? DEFAULT_SERVER_SETTINGS,
-    project?.id ?? null,
-    project,
-  ).settings;
-}
-
-/**
- * The model a new thread starts on when the composer has no pick, as apps/mobile resolves it:
- * the project's default, else the provider default, swapped for the fallback while its limit is
- * spent. The t3.json project file's overrides are not read.
- */
-export function defaultNewThreadModel(
-  config: ServerConfig | null,
-  project: EnvironmentProject | null,
-): ModelSelection | null {
-  const settings = projectSettingsOf(config, project);
-  const options = buildModelOptions(config, null, project?.id ?? null);
-  const projectDefault = settings.defaultModelSelection ?? null;
-  const usableDefault =
-    projectDefault !== null && findModelOption(config, options, projectDefault) !== null
-      ? projectDefault
-      : null;
-  const defaultSelection =
-    usableDefault ??
-    options.find((option) => option.isDefault)?.selection ??
-    options[0]?.selection ??
-    null;
-  return resolveNewThreadModelSelection({
-    defaultSelection,
-    fallbackSelection: config?.settings.fallbackModelSelection ?? null,
-    providers: config?.providers ?? [],
-    now: Date.now(),
-    ...(config ? { settings: config.settings } : {}),
-    projectId: project?.id ?? null,
-  }).selection;
-}
-
-export function defaultNewThreadRuntimeMode(
-  config: ServerConfig | null,
-  project: EnvironmentProject | null,
-): RuntimeMode {
-  return projectSettingsOf(config, project).defaultRuntimeMode;
-}
-
-export function defaultWorkspaceMode(
-  config: ServerConfig | null,
-  project: EnvironmentProject | null,
-): "local" | "worktree" {
-  return projectSettingsOf(config, project).defaultThreadEnvMode === "worktree"
-    ? "worktree"
-    : "local";
 }
 
 /**

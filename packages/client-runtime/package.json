@@ -80,6 +80,14 @@
       "types": "./src/modelSearch.ts",
       "default": "./src/modelSearch.ts"
     },
+    "./model-options": {
+      "types": "./src/modelOptions.ts",
+      "default": "./src/modelOptions.ts"
+    },
+    "./new-thread-defaults": {
+      "types": "./src/newThreadDefaults.ts",
+      "default": "./src/newThreadDefaults.ts"
+    },
     "./upload-progress": {
       "types": "./src/uploadProgress.ts",
       "default": "./src/uploadProgress.ts"

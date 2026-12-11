@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the connection catalog is one file in the terminal client's state folder
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -126,29 +127,34 @@ export const layer = Layer.effectContext(
       ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
-      register: (registration, routes) =>
+      register: Effect.fn("TuiConnections.register")((registration, routes) =>
         catalog
           .update((document) => registerConnectionInCatalog(document, registration, routes))
           .pipe(Effect.mapError(persistenceError("register-connection"))),
-      setRoutes: (environmentId, routes) =>
+      ),
+      setRoutes: Effect.fn("TuiConnections.setRoutes")((environmentId, routes) =>
         catalog
           .update((document) => setRoutesInCatalog(document, environmentId, routes))
           .pipe(Effect.mapError(persistenceError("set-connection-routes"))),
-      remove: (environmentId, options) =>
+      ),
+      remove: Effect.fn("TuiConnections.remove")((environmentId, options) =>
         catalog
           .update((document) => removeConnectionFromCatalog(document, environmentId, options))
           .pipe(Effect.mapError(persistenceError("remove-connection"))),
-      setEnabled: (environmentId, enabled) =>
+      ),
+      setEnabled: Effect.fn("TuiConnections.setEnabled")((environmentId, enabled) =>
         catalog
           .update((document) => setConnectionEnabledInCatalog(document, environmentId, enabled))
           .pipe(Effect.mapError(persistenceError("set-connection-enabled"))),
+      ),
       forgetRemoved: catalog
         .update(forgetRemovedConnectionsInCatalog)
         .pipe(Effect.mapError(persistenceError("remove-connection"))),
-      setPinned: (environmentId, pinned) =>
+      setPinned: Effect.fn("TuiConnections.setPinned")((environmentId, pinned) =>
         catalog
           .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))
           .pipe(Effect.mapError(persistenceError("set-connection-pinned"))),
+      ),
     });
     const profileStore = ProfileStore.make({
       get: (connectionId) =>

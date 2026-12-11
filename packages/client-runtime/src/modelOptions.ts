@@ -1,5 +1,5 @@
-import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
-import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resolveModelShortName } from "./providerClients.ts";
+import { resolveProviderInstanceDisplayName } from "./state/providerInstanceDisplay.ts";
 import {
   isManagedDriverAllowed,
   isProviderDriverKind,

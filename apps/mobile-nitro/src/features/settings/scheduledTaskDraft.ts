@@ -22,7 +22,10 @@ import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { buildModelOptions, isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
+import {
+  buildModelOptions,
+  isModelSelectionUnavailable,
+} from "@t3tools/client-runtime/model-options";
 import { DEFAULT_SCHEDULE, scheduleDraftForTask, type ScheduleDraft } from "./scheduledTaskForm.ts";
 
 export type ScheduledTaskWorkspace = "worktree" | "root" | "existing_worktree";

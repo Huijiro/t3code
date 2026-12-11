@@ -69,7 +69,7 @@ import { LiquidGlassView } from "nitro-ui-glass";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { openModelPicker, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
-import type { ModelOption } from "../modelPicker/modelOptions.ts";
+import type { ModelOption } from "@t3tools/client-runtime/model-options";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { pullRequestStatus, toneColor } from "../pull-requests/pullRequestPresentation.ts";
 import { MACHINE_SYMBOLS } from "../settings/EnvironmentRows.tsx";

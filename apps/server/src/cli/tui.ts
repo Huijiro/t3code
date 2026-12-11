@@ -1,0 +1,88 @@
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as References from "effect/References";
+import * as Runtime from "effect/Runtime";
+import * as Schema from "effect/Schema";
+import { Command, Flag, GlobalFlag } from "effect/cli";
+import * as NodeOS from "node:os";
+
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
+import { authLocationFlags, resolveCliAuthConfig } from "./config.ts";
+
+// A clean exit revokes the session; the TTL bounds one that never gets to.
+const SESSION_TTL = Duration.hours(24);
+
+class TuiNeedsTerminalError extends Schema.TaggedError<TuiNeedsTerminalError>()(
+  "TuiNeedsTerminalError",
+  {},
+) {
+  override get message(): string {
+    return "`t3 tui` needs an interactive terminal.";
+  }
+}
+
+class TuiExitError extends Schema.TaggedError<TuiExitError>()("TuiExitError", {
+  code: Schema.Number,
+}) {
+  override readonly [Runtime.errorReported] = false;
+}
+
+/** A session on the server beside this terminal, revoked when the TUI exits. */
+const issueLocalSession = Effect.fn("cli.tui.issueLocalSession")(function* (origin: string) {
+  const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+  const session = yield* Effect.acquireRelease(
+    environmentAuth.issueSession({
+      subject: "tui",
+      label: "Terminal (TUI)",
+      ttl: SESSION_TTL,
+      client: { deviceType: "desktop", os: NodeOS.type() },
+    }),
+    ({ sessionId }) => environmentAuth.revokeSession(sessionId).pipe(Effect.ignore({ log: true })),
+  );
+  return { httpBaseUrl: origin, token: session.token };
+});
+
+const pairFlag = Flag.String("pair").pipe(
+  Flag.withDescription("Pair with a remote T3 Code server from its pairing URL."),
+  Flag.optional,
+);
+
+export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pairFlag }).pipe(
+  Command.withDescription("Open T3 Code in this terminal (experimental)."),
+  Command.withHandler(
+    Effect.fn("cli.tui")(function* (flags) {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) return yield* new TuiNeedsTerminalError();
+      const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
+        quietLogs: true,
+      });
+      const code = yield* Effect.gen(function* () {
+        const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+        const local = Option.isSome(runtimeState)
+          ? yield* issueLocalSession(runtimeState.value.origin)
+          : undefined;
+        const { runTui } = yield* Effect.promise(() => import("@t3tools/tui"));
+        return yield* Effect.promise(() =>
+          runTui({
+            ...(local ? { local } : {}),
+            ...(Option.isSome(flags.pair) ? { pairingUrl: flags.pair.value } : {}),
+            cwd: process.cwd(),
+          }),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          EnvironmentAuth.layerRuntime.pipe(
+            Layer.provide(ServerConfig.layer(config)),
+            Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
+          ),
+        ),
+        Effect.provideService(References.MinimumLogLevel, "Error"),
+      );
+      if (code !== 0) return yield* new TuiExitError({ code });
+    }),
+  ),
+);

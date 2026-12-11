@@ -1,25 +1,25 @@
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
-import { interruptThreadTurn, startThreadTurn } from "@t3tools/client-runtime/operations";
-import {
-  createEnvironmentCatalogAtoms,
-  enabledEnvironmentIds,
-} from "@t3tools/client-runtime/state/connections";
-import {
-  createEnvironmentCommand,
-  createRuntimeCommand,
-} from "@t3tools/client-runtime/state/runtime";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { createEnvironmentCatalogAtoms } from "@t3tools/client-runtime/state/connections";
+import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
+import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
+import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
+import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
+import { createEnvironmentSessionAtoms } from "@t3tools/client-runtime/state/session";
 import { createEnvironmentShellAtoms } from "@t3tools/client-runtime/state/shell";
-import { createEnvironmentThreadStateAtoms } from "@t3tools/client-runtime/state/threads";
+import {
+  createEnvironmentThreadDetailAtoms,
+  createEnvironmentThreadShellAtoms,
+  createEnvironmentThreadStateAtoms,
+  createThreadEnvironmentAtoms,
+  createThreadFamilyAtoms,
+} from "@t3tools/client-runtime/state/threads";
 import {
   buildThreadFeed,
   createThreadFeedCache,
+  type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import type {
-  EnvironmentId,
-  ProviderInteractionMode,
-  RuntimeMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -28,80 +28,111 @@ import { connectionAtomRuntime } from "./runtime.ts";
 
 export const environmentCatalog = createEnvironmentCatalogAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
-const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const environmentSession = createEnvironmentSessionAtoms(connectionAtomRuntime);
 
-export interface ThreadRow {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly project: string;
-  readonly title: string;
-  readonly updatedAt: string;
-  readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
-}
-
-/** Every unarchived thread across enabled environments, newest first. */
-export const threadRowsAtom = Atom.make((get) => {
-  const catalog = get(environmentCatalog.catalogValueAtom);
-  const rows: ThreadRow[] = [];
-  for (const environmentId of enabledEnvironmentIds(catalog)) {
-    const shell = get(environmentShell.stateValueAtom(environmentId));
-    if (Option.isNone(shell.snapshot)) continue;
-    const projects = new Map(shell.snapshot.value.projects.map((p) => [p.id, p.title]));
-    for (const thread of shell.snapshot.value.threads) {
-      rows.push({
-        environmentId,
-        threadId: thread.id,
-        project: projects.get(thread.projectId) ?? "?",
-        title: thread.title,
-        updatedAt: String(thread.updatedAt),
-        runtimeMode: thread.runtimeMode,
-        interactionMode: thread.interactionMode,
-      });
-    }
-  }
-  return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
+  initialConfigValueAtom: environmentSession.initialConfigValueAtom,
+  omitKeybindings: true,
+  sparseSettings: true,
+  providerCatalogsOnDemand: true,
+  omitRefreshedProviders: true,
 });
 
-/** A one-line status per environment: connection phase and shell sync. */
-export const environmentStatusAtom = Atom.make((get) => {
+export const environmentPresentations = createEnvironmentPresentationAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  stateAtom: environmentCatalog.stateAtom,
+  serverConfigValueAtom: serverEnvironment.configValueAtom,
+});
+
+export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const threadDetails = createEnvironmentThreadDetailAtoms(environmentThreads.stateAtom);
+export const threadFamilies = createThreadFamilyAtoms(
+  connectionAtomRuntime,
+  environmentShell.stateAtom,
+);
+export const threadEnvironment = createThreadEnvironmentAtoms(
+  connectionAtomRuntime,
+  threadFamilies.snapshotAtom,
+  environmentShell.statusAtom,
+  environmentShell.commandHistoryAtom,
+);
+
+const NO_HIDDEN_TAGS = Atom.make<ReadonlyArray<string> | null>(null);
+
+export const threadShells = createEnvironmentThreadShellAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+  snapshotAtom: threadEnvironment.snapshotAtom,
+  hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
+  threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
+});
+
+export const environmentProjects = createEnvironmentProjectAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  snapshotAtom: threadEnvironment.snapshotAtom,
+});
+
+export interface ThreadRef {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+export const threadKey = (ref: ThreadRef): string => scopedThreadKey(ref);
+
+/** Each environment's connection, for the header. */
+export const connectionSummaryAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  const parts: string[] = [];
-  for (const [environmentId, entry] of catalog.entries) {
-    const shell = get(environmentShell.statusAtom(environmentId));
-    const connection = AsyncResult.getOrElse(
+  const environments = [...catalog.entries].map(([environmentId, entry]) => {
+    const state = AsyncResult.getOrElse(
       get(environmentCatalog.stateAtom(environmentId)),
       () => null,
     );
-    parts.push(`${entry.target.label ?? environmentId}: ${connection?.phase ?? "?"} · ${shell}`);
-  }
-  return { ready: catalog.isReady, count: catalog.entries.size, text: parts.join("  ") };
+    return {
+      environmentId,
+      label: entry.target.label,
+      phase: state?.phase ?? "connecting",
+      shell: get(environmentShell.statusAtom(environmentId)),
+    };
+  });
+  return { ready: catalog.isReady, environments };
 });
 
-export const threadFeedAtom = Atom.family((key: string) => {
-  const [environmentId, threadId] = key.split("\u0000") as [EnvironmentId, ThreadId];
+export interface FeedView {
+  readonly status: string;
+  readonly entries: ReadonlyArray<ThreadFeedEntry>;
+  readonly running: boolean;
+  readonly hasOlder: boolean;
+}
+
+const EMPTY_FEED: FeedView = { status: "empty", entries: [], running: false, hasOlder: false };
+
+const threadFeedAtom = Atom.family((key: string) => {
+  const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
   const cache = createThreadFeedCache();
-  return Atom.make((get) => {
+  return Atom.make((get): FeedView => {
     const state = AsyncResult.getOrElse(
       get(environmentThreads.stateAtom(environmentId, threadId)),
       () => null,
     );
     if (state === null || Option.isNone(state.data)) {
-      return { status: state?.status ?? "empty", entries: [], running: false };
+      return state === null ? EMPTY_FEED : { ...EMPTY_FEED, status: state.status };
     }
     const projection = state.data.value;
-    const entries = buildThreadFeed(projection.visibleTurnItems, {
-      attempts: projection.attempts,
-      nodes: projection.nodes,
-      cache,
-    });
-    const running = projection.runs.some((run) => run.status === "running");
-    return { status: state.status, entries, running };
+    return {
+      status: state.status,
+      entries: buildThreadFeed(projection.visibleTurnItems, {
+        attempts: projection.attempts,
+        nodes: projection.nodes,
+        cache,
+      }),
+      running: projection.runs.some((run) => run.status === "running"),
+      hasOlder: state.history.hasMoreHistory,
+    };
   });
 });
 
-export const feedKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
-  `${environmentId}\u0000${threadId}`;
+export const feedAtom = (ref: ThreadRef) =>
+  threadFeedAtom(JSON.stringify([ref.environmentId, ref.threadId]));
 
 export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   label: "tui:connect-pairing-url",
@@ -109,14 +140,4 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.registerPairing({ pairingUrl })),
     ),
-});
-
-export const startTurn = createEnvironmentCommand(connectionAtomRuntime, {
-  label: "tui:start-turn",
-  execute: startThreadTurn,
-});
-
-export const interruptTurn = createEnvironmentCommand(connectionAtomRuntime, {
-  label: "tui:interrupt-turn",
-  execute: interruptThreadTurn,
 });

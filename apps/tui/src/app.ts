@@ -1,0 +1,1375 @@
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/crypto-random-uuid -- the terminal app's frame clock and ids live outside Effect
+import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  buildModelOptions,
+  findModelOption,
+  groupByProvider,
+} from "@t3tools/client-runtime/model-options";
+import {
+  defaultNewThreadModel,
+  defaultNewThreadRuntimeMode,
+} from "@t3tools/client-runtime/new-thread-defaults";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { type AtomCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  type EnvironmentId,
+  MessageId,
+  type ModelSelection,
+  type ProjectId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
+import {
+  drawLines,
+  type Frame,
+  Input,
+  type Key,
+  matchesShortcut,
+  type Rect,
+  runApp,
+  split,
+  Textarea,
+  text,
+  truncate,
+} from "tui";
+
+import { createAtomView } from "./atomBridge.ts";
+import { createFeedRenderer, entryCopyText, entryToggles } from "./feed.ts";
+import { markerGlyph } from "./icons.ts";
+import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
+import { pane, shell } from "./primitives.ts";
+import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
+import { readSettings } from "./settings.ts";
+import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
+import {
+  connectionSummaryAtom,
+  connectPairingUrl,
+  environmentProjects,
+  feedAtom,
+  serverEnvironment,
+  threadEnvironment,
+  threadKey,
+  type ThreadRef,
+  threadShells,
+} from "./state.ts";
+
+const RUNTIME_MODES: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }> = [
+  { mode: "approval-required", label: "Supervised" },
+  { mode: "auto-accept-edits", label: "Auto-accept edits" },
+  { mode: "auto", label: "Auto" },
+  { mode: "full-access", label: "Full access" },
+];
+const runtimeModeLabel = (mode: RuntimeMode) =>
+  RUNTIME_MODES.find((entry) => entry.mode === mode)?.label ?? mode;
+
+const UNDO_WINDOW_MS = 5_000;
+const NOTICE_MS = 6_000;
+const DRAFT_KEY = "draft";
+
+interface NewThreadDraft {
+  environmentId: EnvironmentId | null;
+  projectId: ProjectId | null;
+  modelSelection: ModelSelection | null;
+  runtimeMode: RuntimeMode | null;
+  interactionMode: ProviderInteractionMode;
+}
+
+type Open = { readonly kind: "thread"; readonly ref: ThreadRef } | { readonly kind: "draft" };
+
+const refOf = (thread: EnvironmentThreadShell): ThreadRef => ({
+  environmentId: thread.environmentId,
+  threadId: thread.id,
+});
+const keyOf = (thread: EnvironmentThreadShell) => threadKey(refOf(thread));
+
+function cut<const S extends ReadonlyArray<number>>(
+  rect: Rect,
+  direction: "rows" | "columns",
+  sizes: S,
+): { [K in keyof S]: Rect } {
+  return split(rect, direction, [...sizes]) as unknown as { [K in keyof S]: Rect };
+}
+
+export interface AppOptions {
+  readonly pairingUrl?: string;
+  readonly cwd?: string;
+}
+
+export function startApp(options: AppOptions): Promise<number> {
+  const settings = readSettings();
+  const registry = AtomRegistry.make();
+  let redraw = () => {};
+  const atoms = createAtomView(registry, () => redraw());
+  const feeds = createFeedRenderer();
+
+  const ui = {
+    open: null as Open | null,
+    sidebarKey: null as string | null,
+    collapsed: new Set<string>(INITIALLY_COLLAPSED),
+    marked: new Set<string>(),
+    composer: new Map<string, string>(),
+    feedCursor: new Map<string, number>(),
+    feedOffset: new Map<string, number>(),
+    expanded: new Set<string>(),
+    leader: false,
+    notice: "",
+    picker: null as Picker | null,
+    undo: null as { label: string; at: number; run: () => Promise<unknown> } | null,
+    draft: null as NewThreadDraft | null,
+    heldSwitches: new Map<string, ModelSelection>(),
+    pairingUrl: "",
+    pairing: false,
+    loadingOlder: new Set<string>(),
+    waitingBefore: new Set<string>(),
+    composerFocused: false,
+    noticeAt: 0,
+  };
+
+  // The latest frame's derived lists, for key handlers between frames.
+  let threads: ReadonlyArray<EnvironmentThreadShell> = [];
+  let sidebarRows: ReadonlyArray<SidebarRow> = [];
+  let order: ReadonlyArray<EnvironmentThreadShell> = [];
+  let pending: Pending[] = [];
+
+  let app: ReturnType<typeof runApp> | null = null;
+
+  const notice = (message: string) => {
+    ui.notice = message;
+    ui.noticeAt = Date.now();
+    redraw();
+  };
+  const isFocused = (id: string) => {
+    const focused = app?.focused() ?? "";
+    return focused === id || focused.startsWith(`${id}/`);
+  };
+  const focus = (id: string) => queueMicrotask(() => app?.focus(id));
+
+  const requests = createRequests({
+    registry,
+    notice,
+    focus,
+    isFocused,
+    leaveCard: () => focus("composer"),
+  });
+
+  const openThread = (): EnvironmentThreadShell | null =>
+    ui.open?.kind === "thread"
+      ? (threads.find(
+          (thread) => keyOf(thread) === threadKey((ui.open as { ref: ThreadRef }).ref),
+        ) ?? null)
+      : null;
+
+  function visit(thread: EnvironmentThreadShell) {
+    void runAtomCommand(
+      registry,
+      threadEnvironment.visit,
+      {
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id, visitedAt: new Date().toISOString(), opened: true },
+      },
+      { reportFailure: false },
+    );
+  }
+
+  function show(thread: EnvironmentThreadShell) {
+    ui.open = { kind: "thread", ref: refOf(thread) };
+    ui.sidebarKey = keyOf(thread);
+    visit(thread);
+    redraw();
+  }
+
+  function config(environmentId: EnvironmentId | null) {
+    return environmentId === null
+      ? null
+      : registry.get(serverEnvironment.configValueAtom(environmentId));
+  }
+
+  function project(environmentId: EnvironmentId | null, projectId: ProjectId | null) {
+    return environmentId === null || projectId === null
+      ? null
+      : registry.get(environmentProjects.projectAtom({ environmentId, projectId }));
+  }
+
+  /** The project holding the folder `t3 tui` started in, else the one used last. */
+  function startingProject(): EnvironmentProject | null {
+    const projects = registry.get(environmentProjects.projectsAtom);
+    const cwd = options.cwd;
+    const containing = cwd
+      ? projects
+          .filter(
+            (candidate) =>
+              cwd === candidate.workspaceRoot || cwd.startsWith(`${candidate.workspaceRoot}/`),
+          )
+          .sort((a, b) => b.workspaceRoot.length - a.workspaceRoot.length)[0]
+      : undefined;
+    if (containing) return containing;
+    const last = openThread() ?? order[0];
+    return last ? project(last.environmentId, last.projectId) : (projects[0] ?? null);
+  }
+
+  function beginDraft(previous?: NewThreadDraft | null) {
+    const start = previous?.projectId ? null : startingProject();
+    ui.draft = {
+      environmentId: previous?.environmentId ?? start?.environmentId ?? null,
+      projectId: previous?.projectId ?? start?.id ?? null,
+      modelSelection: previous?.modelSelection ?? null,
+      runtimeMode: previous?.runtimeMode ?? null,
+      interactionMode: previous?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+    };
+    ui.open = { kind: "draft" };
+    focus("composer");
+    redraw();
+  }
+
+  function draftSettings(draft: NewThreadDraft) {
+    const draftProject = project(draft.environmentId, draft.projectId);
+    const draftConfig = config(draft.environmentId);
+    return {
+      project: draftProject,
+      config: draftConfig,
+      model: draft.modelSelection ?? defaultNewThreadModel(draftConfig, draftProject),
+      runtimeMode: draft.runtimeMode ?? defaultNewThreadRuntimeMode(draftConfig, draftProject),
+    };
+  }
+
+  async function sendDraft(message: string, keepDrafting: boolean) {
+    const draft = ui.draft;
+    if (draft === null) return;
+    const resolved = draftSettings(draft);
+    if (draft.environmentId === null || resolved.project === null) {
+      notice("Choose a project first: leader o.");
+      return;
+    }
+    if (resolved.model === null) {
+      notice("No model is available on this machine.");
+      return;
+    }
+    const threadId = ThreadId.make(crypto.randomUUID());
+    const createdAt = new Date().toISOString();
+    const title = deriveThreadTitleSeed({ text: message, attachments: [] });
+    ui.composer.set(DRAFT_KEY, "");
+    const environmentId = draft.environmentId;
+    if (!keepDrafting) {
+      ui.open = { kind: "thread", ref: { environmentId, threadId } };
+      ui.sidebarKey = threadKey({ environmentId, threadId });
+    } else beginDraft(draft);
+    const result = await runAtomCommand(registry, threadEnvironment.startTurn, {
+      environmentId,
+      input: {
+        threadId,
+        message: {
+          messageId: MessageId.make(crypto.randomUUID()),
+          role: "user",
+          text: message,
+          attachments: [],
+        },
+        modelSelection: resolved.model,
+        titleSeed: title,
+        runtimeMode: resolved.runtimeMode,
+        interactionMode: draft.interactionMode,
+        bootstrap: {
+          createThread: {
+            projectId: resolved.project.id,
+            title,
+            modelSelection: resolved.model,
+            runtimeMode: resolved.runtimeMode,
+            interactionMode: draft.interactionMode,
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          },
+        },
+        createdAt,
+      },
+    });
+    notice(result._tag === "Success" ? "" : "The thread could not be started.");
+  }
+
+  async function send(thread: EnvironmentThreadShell, message: string) {
+    // With an approval waiting, a message denies it and is the feedback, as on mobile.
+    const approval = pending.find(
+      (request): request is Extract<Pending, { kind: "approval" }> =>
+        request.kind === "approval" && request.thread.id === thread.id,
+    );
+    if (approval) {
+      await requests.answerApproval(
+        approval,
+        "decline",
+        approval.approval.supportsFeedback ? message : undefined,
+      );
+      if (approval.approval.supportsFeedback) return;
+    }
+    const result = await runAtomCommand(registry, threadEnvironment.startTurn, {
+      environmentId: thread.environmentId,
+      input: {
+        threadId: thread.id,
+        message: {
+          messageId: MessageId.make(crypto.randomUUID()),
+          role: "user",
+          text: message,
+          attachments: [],
+        },
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+      },
+    });
+    if (result._tag !== "Success") notice("The message was not sent.");
+  }
+
+  async function interrupt() {
+    const thread = openThread();
+    if (!thread) return;
+    const result = await runAtomCommand(registry, threadEnvironment.interruptTurn, {
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id },
+    });
+    notice(result._tag === "Success" ? "Interrupted." : "Interrupting failed.");
+  }
+
+  /** The threads a leader action applies to: marked rows, the highlighted row or group, or the open thread. */
+  function targets(): EnvironmentThreadShell[] {
+    if (isFocused("sidebar")) {
+      if (ui.marked.size > 0) return threads.filter((thread) => ui.marked.has(keyOf(thread)));
+      const row = sidebarRows.find((candidate) => candidate.key === ui.sidebarKey);
+      if (row?.kind === "thread") return [row.shell];
+      if (row?.kind === "group") return [...row.threads];
+      return [];
+    }
+    const thread = openThread();
+    return thread ? [thread] : [];
+  }
+
+  /** After the open thread settles or snoozes, the next one in list order that stays, else a draft. */
+  function advanceFrom(moved: ReadonlyArray<EnvironmentThreadShell>) {
+    const current = openThread();
+    if (!current || !moved.some((thread) => keyOf(thread) === keyOf(current))) return;
+    const movedKeys = new Set(moved.map(keyOf));
+    const at = order.findIndex((thread) => keyOf(thread) === keyOf(current));
+    const next = order
+      .slice(at + 1)
+      .find(
+        (thread) =>
+          !movedKeys.has(keyOf(thread)) &&
+          thread.settledOverride !== "settled" &&
+          thread.snoozedUntil === null,
+      );
+    if (next) show(next);
+    else beginDraft();
+  }
+
+  async function forEachTarget(
+    label: string,
+    act: (thread: EnvironmentThreadShell) => Promise<{ readonly _tag: string }>,
+    undo?: (thread: EnvironmentThreadShell) => Promise<unknown>,
+    advances = false,
+  ) {
+    const chosen = targets();
+    if (chosen.length === 0) {
+      notice("No thread here.");
+      return;
+    }
+    if (advances) advanceFrom(chosen);
+    const results = await Promise.all(chosen.map(act));
+    const failed = results.filter((result) => result._tag !== "Success").length;
+    ui.marked.clear();
+    const subject =
+      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 30)}"` : `${chosen.length} threads`;
+    if (failed > 0) {
+      notice(`${label} failed for ${failed} of ${chosen.length}.`);
+      return;
+    }
+    if (undo) {
+      ui.undo = {
+        label: `${label} ${subject}`,
+        at: Date.now(),
+        run: () => Promise.all(chosen.map(undo)),
+      };
+      notice(`${label} ${subject} · leader u undoes`);
+    } else notice(`${label} ${subject}`);
+  }
+
+  function command<I extends { readonly threadId: ThreadId }, A, E>(
+    run: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: I }, A, E>,
+    thread: EnvironmentThreadShell,
+    input: Omit<I, "threadId">,
+  ) {
+    return runAtomCommand(registry, run, {
+      environmentId: thread.environmentId,
+      input: { ...input, threadId: thread.id } as unknown as I,
+    });
+  }
+
+  const settle = () =>
+    forEachTarget(
+      "Settled",
+      (thread) => command(threadEnvironment.settle, thread, {}),
+      (thread) => command(threadEnvironment.unsettle, thread, { reason: "user" }),
+      true,
+    );
+
+  function snooze() {
+    const chosen = targets();
+    const first = chosen[0];
+    if (!first) {
+      notice("No thread here.");
+      return;
+    }
+    const configured = config(first.environmentId)?.settings.snoozePresets;
+    const presets = resolveSnoozePresets(new Date(), configured ? { presets: configured } : {});
+    ui.picker = openPicker(
+      "Snooze until",
+      presets.map((preset) => ({
+        value: preset.snoozedUntil,
+        label: preset.label,
+        detail: preset.whenLabel,
+      })),
+      (snoozedUntil) =>
+        void forEachTarget(
+          "Snoozed",
+          (thread) => command(threadEnvironment.snooze, thread, { snoozedUntil }),
+          (thread) => command(threadEnvironment.unsnooze, thread, { reason: "user" }),
+          true,
+        ),
+    );
+  }
+
+  const wake = () =>
+    forEachTarget("Woke", (thread) =>
+      thread.snoozedUntil !== null
+        ? command(threadEnvironment.unsnooze, thread, { reason: "user" })
+        : command(threadEnvironment.unsettle, thread, { reason: "user" }),
+    );
+
+  const pin = () =>
+    forEachTarget(
+      "Pinned or unpinned",
+      (thread) =>
+        thread.pinnedAt === null
+          ? command(threadEnvironment.pin, thread, {})
+          : command(threadEnvironment.unpin, thread, {}),
+      (thread) =>
+        thread.pinnedAt === null
+          ? command(threadEnvironment.unpin, thread, {})
+          : command(threadEnvironment.pin, thread, {}),
+    );
+
+  async function undo() {
+    const last = ui.undo;
+    ui.undo = null;
+    if (!last || Date.now() - last.at > UNDO_WINDOW_MS) {
+      notice("Nothing to undo.");
+      return;
+    }
+    await last.run();
+    notice(`Undid: ${last.label}`);
+  }
+
+  /** Requests first, then failures, then finished turns you haven't seen. */
+  function nextNeedingYou() {
+    const now = new Date().toISOString();
+    const rank = (thread: EnvironmentThreadShell) => {
+      const { marker } = threadMarker(thread, now);
+      return marker === "needs" ? 0 : marker === "failed" ? 1 : marker === "done" ? 2 : 3;
+    };
+    const current = openThread();
+    const candidates = order
+      .filter((thread) => rank(thread) < 3 && (!current || keyOf(thread) !== keyOf(current)))
+      .sort((a, b) => rank(a) - rank(b));
+    const next = candidates[0];
+    if (next) show(next);
+    else notice("Nothing needs you.");
+  }
+
+  function modelPicker() {
+    const thread = openThread();
+    const draft = ui.open?.kind === "draft" ? ui.draft : null;
+    const environmentId = thread?.environmentId ?? draft?.environmentId ?? null;
+    const projectId = thread?.projectId ?? draft?.projectId ?? null;
+    const serverConfig = config(environmentId);
+    const current = thread?.modelSelection ?? (draft ? draftSettings(draft).model : null);
+    const options = buildModelOptions(serverConfig, current, projectId);
+    const items: PickerItem[] = groupByProvider(options).flatMap((group) =>
+      group.models.map((option) => ({
+        value: option.key,
+        label: option.label,
+        group: group.providerLabel,
+        ...(option.isDefault ? { detail: "default" } : {}),
+      })),
+    );
+    const currentKey = findModelOption(serverConfig, options, current)?.key;
+    ui.picker = openPicker(
+      "Model",
+      items,
+      (key) => {
+        const option = options.find((candidate) => candidate.key === key);
+        if (!option) return;
+        if (draft) {
+          draft.modelSelection = option.selection;
+          return;
+        }
+        if (!thread) return;
+        const switchesProvider = option.selection.instanceId !== thread.modelSelection.instanceId;
+        const running = registry.get(feedAtom(refOf(thread))).running;
+        if (switchesProvider) {
+          ui.picker = openPicker(
+            `Switch "${truncate(thread.title, 30)}" to ${option.providerLabel}?`,
+            [
+              { value: "yes", label: running ? "Switch when this run ends" : "Switch provider" },
+              { value: "no", label: "Keep the current provider" },
+            ],
+            (answer) => {
+              if (answer !== "yes") return;
+              if (running) {
+                ui.heldSwitches.set(keyOf(thread), option.selection);
+                notice(`Switches to ${option.label} when this run ends.`);
+              } else void setModel(thread, option.selection);
+            },
+          );
+          return;
+        }
+        void setModel(thread, option.selection);
+      },
+      currentKey,
+    );
+  }
+
+  async function setModel(thread: EnvironmentThreadShell, modelSelection: ModelSelection) {
+    const result = await command(threadEnvironment.setModelSelection, thread, { modelSelection });
+    notice(result._tag === "Success" ? "" : "Changing the model failed.");
+  }
+
+  function runModePicker() {
+    const thread = openThread();
+    const draft = ui.open?.kind === "draft" ? ui.draft : null;
+    const environmentId = thread?.environmentId ?? draft?.environmentId ?? null;
+    const serverConfig = config(environmentId);
+    const projectId = thread?.projectId ?? draft?.projectId ?? null;
+    const selection = thread?.modelSelection ?? (draft ? draftSettings(draft).model : null);
+    const option = findModelOption(
+      serverConfig,
+      buildModelOptions(serverConfig, selection, projectId),
+      selection,
+    );
+    const current = thread?.runtimeMode ?? (draft ? draftSettings(draft).runtimeMode : undefined);
+    const items = RUNTIME_MODES.flatMap(({ mode, label }): PickerItem[] => {
+      if (option?.supportedRuntimeModes && !option.supportedRuntimeModes.includes(mode)) return [];
+      const denial = managedRuntimeModeDenial(serverConfig?.managedPolicy, mode);
+      return [{ value: mode, label, ...(denial ? { unavailable: denial } : {}) }];
+    });
+    ui.picker = openPicker(
+      "Run mode",
+      items,
+      (value) => {
+        const runtimeMode = value as RuntimeMode;
+        if (draft) {
+          draft.runtimeMode = runtimeMode;
+          return;
+        }
+        if (thread) {
+          void command(threadEnvironment.setRuntimeMode, thread, { runtimeMode }).then((result) =>
+            notice(result._tag === "Success" ? "" : "Changing the run mode failed."),
+          );
+        }
+      },
+      current,
+    );
+  }
+
+  function togglePlan() {
+    const draft = ui.open?.kind === "draft" ? ui.draft : null;
+    if (draft) {
+      draft.interactionMode = draft.interactionMode === "plan" ? "default" : "plan";
+      redraw();
+      return;
+    }
+    const thread = openThread();
+    if (!thread) return;
+    const interactionMode = thread.interactionMode === "plan" ? "default" : "plan";
+    void command(threadEnvironment.setInteractionMode, thread, { interactionMode }).then((result) =>
+      notice(result._tag === "Success" ? "" : "Changing plan mode failed."),
+    );
+  }
+
+  function projectPicker() {
+    if (ui.open?.kind !== "draft" || ui.draft === null) {
+      notice("Draft settings apply to a new thread: leader c starts one.");
+      return;
+    }
+    const draft = ui.draft;
+    const projects = registry.get(environmentProjects.projectsAtom);
+    ui.picker = openPicker(
+      "Project",
+      projects.map((candidate) => ({
+        value: JSON.stringify([candidate.environmentId, candidate.id]),
+        label: candidate.title,
+        detail: candidate.workspaceRoot,
+      })),
+      (value) => {
+        const [environmentId, projectId] = JSON.parse(value) as [EnvironmentId, ProjectId];
+        draft.environmentId = environmentId;
+        draft.projectId = projectId;
+        draft.modelSelection = null;
+        draft.runtimeMode = null;
+      },
+      draft.projectId ? JSON.stringify([draft.environmentId, draft.projectId]) : undefined,
+    );
+  }
+
+  function palette() {
+    const actions: Array<PickerItem & { run: () => void }> = [
+      { value: "new", label: "New thread…", group: "Actions", run: () => beginDraft() },
+      { value: "next", label: "Next thread that needs you", group: "Actions", run: nextNeedingYou },
+      { value: "model", label: "Model…", group: "Actions", run: modelPicker },
+      { value: "mode", label: "Run mode…", group: "Actions", run: runModePicker },
+      { value: "plan", label: "Toggle plan mode", group: "Actions", run: togglePlan },
+      { value: "settle", label: "Settle", group: "Actions", run: () => void settle() },
+      { value: "snooze", label: "Snooze…", group: "Actions", run: snooze },
+      { value: "wake", label: "Wake or un-settle", group: "Actions", run: () => void wake() },
+      { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
+      { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
+      { value: "quit", label: "Quit", group: "Actions", run: () => app!.exit(0) },
+    ];
+    const threadItems = order.map((thread) => ({
+      value: `thread:${keyOf(thread)}`,
+      label: thread.title,
+      group: "Threads",
+      run: () => show(thread),
+    }));
+    const all = [...actions, ...threadItems];
+    ui.picker = openPicker("Command palette", all, (value) =>
+      all.find((item) => item.value === value)?.run(),
+    );
+  }
+
+  function leaderKey(key: Key) {
+    ui.leader = false;
+    if (matchesShortcut(key, "escape")) return;
+    if (matchesShortcut(key, "enter")) {
+      const message = (ui.composer.get(DRAFT_KEY) ?? "").trim();
+      if (ui.open?.kind === "draft" && message) void sendDraft(message, true);
+      else notice("Leader enter sends a new thread and opens a fresh draft.");
+      return;
+    }
+    const ch = key.name === "char" ? key.text : "";
+    const actions: Record<string, () => void> = {
+      a: () => {
+        if (pending.length > 0) app!.focus(CARD_ID);
+        else notice("Nothing is waiting on this thread.");
+      },
+      c: () => beginDraft(),
+      g: () => notice("Groups aren't in the terminal client yet."),
+      m: modelPicker,
+      n: nextNeedingYou,
+      o: projectPicker,
+      p: () => void pin(),
+      r: runModePicker,
+      s: () => void settle(),
+      t: togglePlan,
+      u: () => void undo(),
+      w: () => void wake(),
+      z: snooze,
+    };
+    const action = actions[ch];
+    if (action) action();
+    else notice(`Leader ${ch || key.name} does nothing.`);
+  }
+
+  /** Every key reaches this first, before the focused text field: app shortcuts win. */
+  function keysFirst(key: Key): boolean {
+    const handled = route(key);
+    if (handled) redraw();
+    return handled;
+  }
+
+  function route(key: Key): boolean {
+    if (ui.leader) {
+      leaderKey(key);
+      return true;
+    }
+    if (matchesShortcut(key, "ctrl+c")) {
+      app!.exit(0);
+      return true;
+    }
+    if (matchesShortcut(key, "ctrl+space")) {
+      ui.leader = true;
+      return true;
+    }
+    if (matchesShortcut(key, "ctrl+p") || matchesShortcut(key, "ctrl+k")) {
+      palette();
+      return true;
+    }
+    if (matchesShortcut(key, "ctrl+x")) {
+      void interrupt();
+      return true;
+    }
+    if (isFocused(OTHER_ID)) {
+      if (matchesShortcut(key, "escape")) {
+        app!.focus(CARD_ID);
+        return true;
+      }
+      return false;
+    }
+    if (isFocused("composer")) {
+      if (matchesShortcut(key, "escape")) {
+        app!.focus(ui.open?.kind === "thread" ? "transcript" : "sidebar");
+        return true;
+      }
+      if (matchesShortcut(key, "shift+tab") && pending.length > 0) {
+        app!.focus(CARD_ID);
+        return true;
+      }
+      return false;
+    }
+    if (matchesShortcut(key, "space")) {
+      ui.leader = true;
+      return true;
+    }
+    return false;
+  }
+
+  function sidebarKeys(key: Key): boolean {
+    const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
+    const at = Math.max(
+      0,
+      sidebarRows.findIndex((row) => row.key === ui.sidebarKey),
+    );
+    const moveTo = (index: number) => {
+      const row = sidebarRows[Math.max(0, Math.min(sidebarRows.length - 1, index))];
+      if (!row) return;
+      ui.sidebarKey = row.key;
+      if (row.kind === "thread") show(row.shell);
+    };
+    if (matchesShortcut(key, "down") || ch === "j") moveTo(at + 1);
+    else if (matchesShortcut(key, "up") || ch === "k") moveTo(at - 1);
+    else if (ch === "g") moveTo(0);
+    else if (ch === "G") moveTo(sidebarRows.length - 1);
+    else if (matchesShortcut(key, "enter") || matchesShortcut(key, "right") || ch === "l") {
+      const row = sidebarRows[at];
+      if (!row) return false;
+      if (row.kind === "thread") app!.focus("composer");
+      else if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
+      else ui.collapsed.add(row.key);
+    } else if (ch === "x") {
+      const row = sidebarRows[at];
+      if (row?.kind !== "thread") return false;
+      if (ui.marked.has(row.key)) ui.marked.delete(row.key);
+      else ui.marked.add(row.key);
+      moveTo(at + 1);
+    } else if (matchesShortcut(key, "escape")) {
+      if (ui.marked.size > 0) ui.marked.clear();
+      else app!.focus("composer");
+    } else if (ch === "i" || matchesShortcut(key, "tab")) app!.focus("composer");
+    else return false;
+    redraw();
+    return true;
+  }
+
+  function transcriptKeys(key: Key, entryCount: number, pageEntries: number): boolean {
+    const thread = openThread();
+    if (!thread) return false;
+    const feedKey = keyOf(thread);
+    const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
+    const cursor = ui.feedCursor.get(feedKey) ?? entryCount - 1;
+    const move = (to: number) =>
+      ui.feedCursor.set(feedKey, Math.max(0, Math.min(entryCount - 1, to)));
+    const entries = registry.get(feedAtom(refOf(thread))).entries;
+    if (matchesShortcut(key, "down") || ch === "j") move(cursor + 1);
+    else if (matchesShortcut(key, "up") || ch === "k") move(cursor - 1);
+    else if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "pagedown")) {
+      move(cursor + pageEntries);
+    } else if (matchesShortcut(key, "ctrl+u") || matchesShortcut(key, "pageup")) {
+      move(cursor - pageEntries);
+    } else if (ch === "g") move(0);
+    else if (ch === "G") move(entryCount - 1);
+    else if (matchesShortcut(key, "enter")) {
+      const entry = entries[cursor];
+      if (!entry || !entryToggles(entry)) return false;
+      if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
+      else ui.expanded.add(entry.id);
+    } else if (ch === "y") {
+      const entry = entries[cursor];
+      const copied = entry ? entryCopyText(entry) : "";
+      if (copied) {
+        app!.frame.copy(copied);
+        notice("Copied.");
+      }
+    } else if (ch === "i" || matchesShortcut(key, "escape") || matchesShortcut(key, "tab")) {
+      app!.focus("composer");
+    } else if (ch === "h" || matchesShortcut(key, "left")) app!.focus("sidebar");
+    else return false;
+    redraw();
+    return true;
+  }
+
+  function drawSidebar(frame: Frame, rect: Rect) {
+    pane(frame, rect, { id: "sidebar", tabIndex: 1, keys: sidebarKeys }, (focused) => {
+      const muted = frame.theme.muted;
+      const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
+      const top = Math.max(
+        0,
+        Math.min(at - Math.floor(rect.rows / 2), sidebarRows.length - rect.rows),
+      );
+      const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
+      sidebarRows.slice(top, top + rect.rows).forEach((row, index) => {
+        const y = rect.y + index;
+        const highlighted = focused && row.key === ui.sidebarKey;
+        if (row.kind === "section") {
+          const label = `${row.collapsed ? "▸" : "▾"} ${row.label}${row.collapsed ? ` ${row.count}` : ""}`;
+          text(frame, rect.x, y, truncate(label, rect.columns), {
+            ...(highlighted ? { inverse: true } : {}),
+            bold: true,
+          });
+          return;
+        }
+        if (row.kind === "group") {
+          const label = `  ${row.collapsed ? "▸" : "▾"} ${row.label} ${row.threads.length}`;
+          text(frame, rect.x, y, truncate(label, rect.columns), {
+            ...(highlighted ? { inverse: true } : {}),
+            ...frame.theme.heading,
+          });
+          return;
+        }
+        const glyph = markerGlyph(settings.icons, row.marker);
+        const markColor =
+          row.marker === "needs"
+            ? frame.theme.warning
+            : row.marker === "failed"
+              ? frame.theme.destructive
+              : row.marker === "done"
+                ? frame.theme.success
+                : muted;
+        const indent = "  ".repeat(row.depth);
+        const markedPrefix = ui.marked.has(row.key) ? "✓" : " ";
+        const isOpen = row.key === openKey;
+        text(frame, rect.x, y, markedPrefix, frame.theme.primary);
+        text(frame, rect.x + 1 + indent.length, y, glyph, markColor);
+        text(
+          frame,
+          rect.x + 3 + indent.length,
+          y,
+          truncate(row.shell.title, Math.max(1, rect.columns - 3 - indent.length)),
+          {
+            ...(highlighted ? { inverse: true } : {}),
+            ...(row.unseen ? { bold: true } : {}),
+            ...(isOpen && !highlighted ? { underline: true } : {}),
+            ...(row.depth > 0 ? muted : {}),
+          },
+        );
+      });
+      if (sidebarRows.length === 0) text(frame, rect.x, rect.y, "No threads yet.", muted);
+    });
+  }
+
+  function drawTranscript(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+    const ref = refOf(thread);
+    const feedKey = keyOf(thread);
+    const feed = atoms.get(feedAtom(ref));
+    const columns = rect.columns - 2;
+    const layout = feeds.layout(frame, feed.entries, columns, ui.expanded, Date.now());
+    const count = feed.entries.length;
+    const pageEntries = Math.max(
+      1,
+      Math.floor((count * (rect.rows / Math.max(1, layout.lines.length))) / 2),
+    );
+    pane(
+      frame,
+      rect,
+      {
+        id: "transcript",
+        tabIndex: 2,
+        keys: (key) => transcriptKeys(key, count, pageEntries),
+        wheel: (key) => {
+          const cursor = ui.feedCursor.get(feedKey) ?? count - 1;
+          const up = key.mouse?.action === "scroll-up";
+          ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, cursor + (up ? -1 : 1))));
+          redraw();
+          return true;
+        },
+      },
+      (focused) => {
+        const lines = [...layout.lines];
+        if (feed.hasOlder)
+          lines.unshift([{ text: "Loading older…", style: frame.styles.style(frame.theme.muted) }]);
+        const shift = feed.hasOlder ? 1 : 0;
+        if (count === 0) {
+          text(
+            frame,
+            rect.x,
+            rect.y,
+            feed.status === "live" ? "No messages yet." : `Loading (${feed.status})…`,
+            frame.theme.muted,
+          );
+          return;
+        }
+        const followsCursor = focused || ui.feedCursor.has(feedKey);
+        let offset: number;
+        if (!followsCursor) {
+          offset = Math.max(0, lines.length - rect.rows);
+        } else {
+          const cursor = Math.min(ui.feedCursor.get(feedKey) ?? count - 1, count - 1);
+          const start = layout.starts[cursor]! + shift;
+          const end = (layout.starts[cursor + 1] ?? layout.lines.length) + shift;
+          const previous = ui.feedOffset.get(feedKey) ?? Math.max(0, lines.length - rect.rows);
+          offset = previous;
+          if (start < offset) offset = start;
+          if (end > offset + rect.rows) offset = Math.min(start, end - rect.rows);
+          offset = Math.max(0, Math.min(offset, Math.max(0, lines.length - rect.rows)));
+          if (focused) {
+            for (let y = Math.max(start, offset); y < Math.min(end - 1, offset + rect.rows); y++) {
+              text(frame, rect.x, rect.y + y - offset, "▌", frame.theme.primary);
+            }
+          }
+          if (cursor === 0 && feed.hasOlder) loadOlder(thread);
+        }
+        ui.feedOffset.set(feedKey, offset);
+        drawLines(frame, { ...rect, x: rect.x + 2, columns }, lines, offset);
+      },
+    );
+  }
+
+  function loadOlder(thread: EnvironmentThreadShell) {
+    const key = keyOf(thread);
+    if (ui.loadingOlder.has(key)) return;
+    ui.loadingOlder.add(key);
+    void runAtomCommand(
+      registry,
+      threadEnvironment.loadEarlierHistory,
+      { environmentId: thread.environmentId, input: { threadId: thread.id } },
+      { reportFailure: false },
+    ).finally(() => {
+      ui.loadingOlder.delete(key);
+      redraw();
+    });
+  }
+
+  function drawComposer(
+    frame: Frame,
+    rect: Rect,
+    draftKey: string,
+    placeholder: string,
+    onSubmit: (message: string) => void,
+  ) {
+    Textarea.Root(
+      frame,
+      {
+        id: "composer",
+        label: "Message",
+        autoFocus: true,
+        tabIndex: 0,
+        value: ui.composer.get(draftKey) ?? "",
+        placeholder,
+        onValueChange: (value) => ui.composer.set(draftKey, value),
+        onSubmit: (value) => {
+          const message = value.trim();
+          if (!message) return;
+          ui.composer.set(draftKey, "");
+          onSubmit(message);
+          redraw();
+        },
+      },
+      (root) => {
+        // The trap focuses its first part; the composer is where typing should start.
+        if (!ui.composerFocused) {
+          ui.composerFocused = true;
+          focus("composer");
+        }
+        text(frame, rect.x, rect.y, "❯", frame.theme.primary);
+        Textarea.Field(root, { ...rect, x: rect.x + 2, columns: rect.columns - 2 });
+      },
+    );
+  }
+
+  function composerRows(draftKey: string, columns: number) {
+    const value = ui.composer.get(draftKey) ?? "";
+    const lines = value
+      .split("\n")
+      .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(1, columns))), 0);
+    return Math.min(6, Math.max(1, lines));
+  }
+
+  function statusLine(
+    selection: ModelSelection | null,
+    environmentId: EnvironmentId | null,
+    projectId: ProjectId | null,
+    runtimeMode: RuntimeMode,
+    interactionMode: ProviderInteractionMode,
+    held?: ModelSelection,
+  ) {
+    const serverConfig = config(environmentId);
+    const options = buildModelOptions(serverConfig, selection, projectId);
+    const model = findModelOption(serverConfig, options, selection);
+    const effort = selection?.options?.find(
+      (option) => option.id === "reasoningEffort" || option.id === "effort",
+    )?.value;
+    const heldModel = held
+      ? findModelOption(serverConfig, buildModelOptions(serverConfig, held, projectId), held)
+      : null;
+    return [
+      model ? `${model.providerLabel} · ${model.shortName}` : (selection?.model ?? "no model"),
+      ...(typeof effort === "string" ? [effort] : []),
+      runtimeModeLabel(runtimeMode),
+      ...(interactionMode === "plan" ? ["Plan"] : []),
+      ...(heldModel ? [`→ ${heldModel.shortName} (next turn)`] : []),
+    ].join(" · ");
+  }
+
+  function drawThread(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+    const columns = rect.columns;
+    const subagents = threads.filter(
+      (candidate) =>
+        candidate.environmentId === thread.environmentId &&
+        candidate.lineage.parentThreadId === thread.id &&
+        candidate.lineage.relationshipToParent === "subagent",
+    );
+    pending = requests.pendingFor(atoms, thread, subagents);
+    const current = pending[0];
+    const cardRows = current ? requests.cardHeight(current, columns - 4) + 2 : 0;
+    const key = keyOf(thread);
+    const inputRows = composerRows(key, columns - 2);
+    const [title, transcript, card, rule, input, status] = cut(rect, "rows", [
+      1,
+      -1,
+      cardRows,
+      1,
+      inputRows,
+      1,
+    ]);
+    const projectTitle = project(thread.environmentId, thread.projectId)?.title ?? "";
+    const { marker } = threadMarker(thread, new Date().toISOString());
+    text(frame, title.x, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
+    text(
+      frame,
+      title.x + 2,
+      title.y,
+      truncate(
+        `${thread.title}${projectTitle ? ` · ${projectTitle}` : ""}${thread.branch ? ` · ${thread.branch}` : ""}`,
+        columns - 2,
+      ),
+      frame.theme.heading,
+    );
+    drawTranscript(frame, transcript, thread);
+    if (current) {
+      const cardRect = {
+        ...card,
+        x: card.x + 1,
+        y: card.y + 1,
+        columns: card.columns - 2,
+        rows: card.rows - 2,
+      };
+      pane(
+        frame,
+        card,
+        {
+          id: CARD_ID,
+          tabIndex: -1,
+          keys: (key) => (requests.keys(key, current) ? (redraw(), true) : false),
+        },
+        (focused) => {
+          text(
+            frame,
+            card.x,
+            card.y,
+            "─".repeat(card.columns),
+            focused ? frame.theme.primary : frame.theme.warning,
+          );
+          requests.draw(
+            frame,
+            cardRect,
+            current,
+            pending.length - 1,
+            current.thread.id !== thread.id,
+            focused,
+          );
+        },
+      );
+    }
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    drawComposer(
+      frame,
+      input,
+      key,
+      current?.kind === "approval"
+        ? "An approval is waiting: a message denies it with feedback"
+        : `Message ${thread.title}`,
+      (message) => void send(thread, message),
+    );
+    const held = ui.heldSwitches.get(key);
+    const running = atoms.get(feedAtom(refOf(thread))).running;
+    if (held && !running) {
+      ui.heldSwitches.delete(key);
+      void setModel(thread, held);
+    }
+    text(
+      frame,
+      status.x,
+      status.y,
+      truncate(
+        `${running ? "● running · ctrl+x interrupts · " : ""}${statusLine(thread.modelSelection, thread.environmentId, thread.projectId, thread.runtimeMode, thread.interactionMode, held)}`,
+        columns,
+      ),
+      frame.theme.muted,
+    );
+  }
+
+  function drawDraft(frame: Frame, rect: Rect) {
+    pending = [];
+    if (ui.draft === null) beginDraft();
+    const draft = ui.draft!;
+    const resolved = draftSettings(draft);
+    const environmentLabel = registry
+      .get(connectionSummaryAtom)
+      .environments.find((environment) => environment.environmentId === draft.environmentId)?.label;
+    const inputRows = composerRows(DRAFT_KEY, rect.columns - 2);
+    const [title, body, rule, input, status] = cut(rect, "rows", [1, -1, 1, inputRows, 1]);
+    text(
+      frame,
+      title.x,
+      title.y,
+      truncate(
+        `New thread · ${resolved.project?.title ?? "no project"}${environmentLabel ? ` · ${environmentLabel}` : ""} · local`,
+        title.columns,
+      ),
+      frame.theme.heading,
+    );
+    const hints = [
+      "Type the first message and press enter to start the thread.",
+      "leader enter sends it and opens a fresh draft with the same settings.",
+      "leader o picks the project · leader m the model · leader r the run mode · leader t plan mode",
+    ];
+    hints.forEach((hint, index) =>
+      text(frame, body.x, body.y + 1 + index, truncate(hint, body.columns), frame.theme.muted),
+    );
+    pane(frame, { ...body, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    drawComposer(
+      frame,
+      input,
+      DRAFT_KEY,
+      "First message of the new thread",
+      (message) => void sendDraft(message, false),
+    );
+    text(
+      frame,
+      status.x,
+      status.y,
+      truncate(
+        statusLine(
+          resolved.model,
+          draft.environmentId,
+          draft.projectId,
+          resolved.runtimeMode,
+          draft.interactionMode,
+        ),
+        status.columns,
+      ),
+      frame.theme.muted,
+    );
+  }
+
+  function drawPairing(frame: Frame) {
+    const muted = frame.theme.muted;
+    const [, title, hint, field, , status] = cut(frame.rect, "rows", [-1, 2, 2, 1, 1, -1]);
+    text(frame, 2, title.y, "T3 Code", frame.theme.heading);
+    text(
+      frame,
+      2,
+      hint.y,
+      truncate(
+        "No T3 Code server is running here. Paste a pairing URL from `t3 pair` and press enter.",
+        frame.rect.columns - 4,
+      ),
+      muted,
+    );
+    Input.Root(
+      frame,
+      {
+        id: "pairing-url",
+        label: "Pairing URL",
+        agent: "secret",
+        autoFocus: true,
+        value: ui.pairingUrl,
+        placeholder: "https://host:port/pair#token=…",
+        onValueChange: (value) => {
+          ui.pairingUrl = value;
+        },
+        onSubmit: (value) => {
+          if (value.trim() && !ui.pairing) void pair(value);
+        },
+      },
+      (root) => Input.Field(root, { ...field, x: 2, columns: frame.rect.columns - 4 }),
+    );
+    text(frame, 2, status.y, ui.notice, muted);
+  }
+
+  async function pair(url: string) {
+    ui.pairing = true;
+    notice("Pairing…");
+    const result = await runAtomCommand(registry, connectPairingUrl, url.trim());
+    ui.pairing = false;
+    notice(
+      result._tag === "Success"
+        ? "Paired."
+        : "Pairing failed: check the URL and that the server is reachable.",
+    );
+  }
+
+  function drawHeader(
+    frame: Frame,
+    rect: Rect,
+    environments: ReadonlyArray<{ label: string; phase: string }>,
+  ) {
+    const now = new Date().toISOString();
+    const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
+    const waiting = order.filter((thread) => threadMarker(thread, now).marker === "needs");
+    const elsewhere = waiting.filter((thread) => keyOf(thread) !== openKey);
+    for (const thread of elsewhere) {
+      if (!ui.waitingBefore.has(keyOf(thread))) {
+        ui.notice = `"${truncate(thread.title, 30)}" needs you · leader n goes there`;
+        ui.noticeAt = Date.now();
+      }
+    }
+    ui.waitingBefore = new Set(waiting.map(keyOf));
+    const connection = environments
+      .map((environment) =>
+        environment.phase === "connected"
+          ? environment.label
+          : `${environment.label}: ${environment.phase}`,
+      )
+      .join(" · ");
+    text(
+      frame,
+      rect.x + 1,
+      rect.y,
+      truncate(`T3 Code · ${connection}`, rect.columns - 24),
+      frame.theme.muted,
+    );
+    if (elsewhere.length > 0) {
+      const label = ` ${elsewhere.length} need you `;
+      text(frame, rect.x + rect.columns - label.length - 1, rect.y, label, {
+        inverse: true,
+        bold: true,
+      });
+    }
+  }
+
+  function drawFooter(frame: Frame, rect: Rect) {
+    if (ui.leader) {
+      text(
+        frame,
+        rect.x + 1,
+        rect.y,
+        truncate(
+          "leader: a answer · c new · m model · r run mode · t plan · s settle · z snooze · w wake · p pin · n next · u undo · o draft · esc",
+          rect.columns - 2,
+        ),
+        frame.theme.primary,
+      );
+      return;
+    }
+    const hint = isFocused("composer")
+      ? "enter sends · shift+enter new line · esc leaves · ctrl+space leader · ctrl+p palette"
+      : isFocused("sidebar")
+        ? "j/k move · enter opens · x marks · space leader · i composer"
+        : isFocused("transcript")
+          ? "j/k entries · enter expands · y copies · ctrl+d/u page · space leader · i composer"
+          : "space leader · ctrl+p palette";
+    text(
+      frame,
+      rect.x + 1,
+      rect.y,
+      truncate(ui.notice || hint, rect.columns - 2),
+      ui.notice ? frame.theme.warning : frame.theme.muted,
+    );
+  }
+
+  function view(frame: Frame) {
+    const summary = atoms.get(connectionSummaryAtom);
+    if (summary.ready && summary.environments.length === 0) {
+      drawPairing(frame);
+      atoms.endFrame();
+      return;
+    }
+    threads = atoms.get(threadShells.visibleThreadShellsAtom);
+    const built = buildSidebar({
+      threads,
+      delegatedUnderParent: atoms.get(threadShells.delegatedUnderParentAtom),
+      now: new Date().toISOString(),
+      collapsed: ui.collapsed,
+    });
+    sidebarRows = built.rows;
+    order = built.order;
+    if (ui.open === null && order[0]) show(order[0]);
+    if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
+
+    shell(frame, { id: "shell", keysFirst }, () => {
+      const [header, body, footer] = cut(frame.rect, "rows", [1, -1, 1]);
+      drawHeader(frame, header, summary.environments);
+      const sidebarColumns = Math.min(36, Math.max(20, Math.floor(body.columns / 4)));
+      const [side, gap, main] = cut(body, "columns", [sidebarColumns, 1, -1]);
+      drawSidebar(frame, side);
+      for (let y = gap.y; y < gap.y + gap.rows; y++) text(frame, gap.x, y, "│", frame.theme.border);
+      const mainRect = { ...main, x: main.x + 1, columns: main.columns - 1 };
+      const thread = openThread();
+      if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
+      else if (thread) drawThread(frame, mainRect, thread);
+      else if (ui.open?.kind === "thread") {
+        pending = [];
+        text(frame, mainRect.x, mainRect.y, "Starting the thread…", frame.theme.muted);
+        pane(frame, { ...mainRect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
+        drawComposer(
+          frame,
+          { ...mainRect, y: mainRect.y + mainRect.rows - 1, rows: 1 },
+          "pending",
+          "Waiting for the thread…",
+          () => {},
+        );
+      } else {
+        pending = [];
+        text(
+          frame,
+          mainRect.x,
+          mainRect.y,
+          summary.ready ? "Loading threads…" : "Connecting…",
+          frame.theme.muted,
+        );
+      }
+      drawFooter(frame, footer);
+      if (ui.picker)
+        drawPicker(frame, ui.picker, () => {
+          ui.picker = null;
+          redraw();
+        });
+    });
+    atoms.endFrame();
+  }
+
+  app = runApp({ view, mouse: settings.mouse ? { motion: false } : false });
+  redraw = () => app?.redraw();
+
+  // Elapsed times in the feed tick once a second while the open thread runs.
+  const ticker = setInterval(() => {
+    if (ui.notice && Date.now() - ui.noticeAt > NOTICE_MS) {
+      ui.notice = "";
+      app?.redraw();
+    }
+    const thread = openThread();
+    if (thread && registry.get(feedAtom(refOf(thread))).running) app?.redraw();
+  }, 1000);
+
+  if (options.pairingUrl) void pair(options.pairingUrl);
+
+  return app!.done().then((code) => {
+    clearInterval(ticker);
+    atoms.dispose();
+    registry.dispose();
+    return code;
+  });
+}

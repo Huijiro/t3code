@@ -1,0 +1,206 @@
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
+import { createMarkdown, type Frame, type Line, truncate, wrap } from "tui";
+
+/** Inline detail stops here; the rest waits for the pager. */
+const INLINE_DETAIL_LINES = 20;
+
+export interface FeedLayout {
+  readonly lines: ReadonlyArray<Line>;
+  /** The first line of each entry, by index. */
+  readonly starts: ReadonlyArray<number>;
+}
+
+const elapsed = (since: string, now: number) => {
+  const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+
+/** What `y` copies for an entry. */
+export function entryCopyText(entry: ThreadFeedEntry): string {
+  switch (entry.type) {
+    case "message":
+      return entry.message.text;
+    case "activity-group":
+      return entry.activities.map((activity) => activity.getCopyText()).join("\n\n");
+    case "work-toggle":
+      return entry.summary;
+    case "run-fold":
+      return entry.label;
+    default:
+      return "";
+  }
+}
+
+/** Whether Enter does something on the entry. */
+export const entryToggles = (entry: ThreadFeedEntry) =>
+  entry.type === "activity-group" || entry.type === "work-toggle";
+
+/**
+ * Lays the feed out as lines, caching each entry by its content, width and expansion, so a frame
+ * while text streams in lays out only the entry that changed.
+ */
+export function createFeedRenderer() {
+  let markdown: ReturnType<typeof createMarkdown> | null = null;
+  const cache = new Map<string, { source: string; lines: Line[] }>();
+
+  function entryLines(
+    frame: Frame,
+    entry: ThreadFeedEntry,
+    columns: number,
+    expanded: boolean,
+    now: number,
+  ): Line[] {
+    markdown ??= createMarkdown(frame.styles, frame.theme);
+    const style = frame.styles.style.bind(frame.styles);
+    const muted = style(frame.theme.muted);
+    let source: string;
+    let layout: () => Line[];
+    switch (entry.type) {
+      case "message": {
+        const { role, text: body, streaming } = entry.message;
+        source = `m\u0000${role}\u0000${body}\u0000${streaming}`;
+        layout =
+          role === "user"
+            ? () => {
+                const bold = style({ bold: true });
+                const accent = style(frame.theme.primary);
+                return [
+                  ...wrap(body, Math.max(1, columns - 2)).map((line, index): Line => [
+                    { text: index === 0 ? "❯ " : "  ", style: accent },
+                    { text: line, style: bold },
+                  ]),
+                  [],
+                ];
+              }
+            : () => [...markdown!.lines(body + (streaming ? "▍" : ""), columns), []];
+        break;
+      }
+      case "activity-group": {
+        source = `a\u0000${expanded}\u0000${entry.activities.map((a) => `${a.summary}\u0001${a.status}\u0001${a.detail ?? ""}`).join("\u0002")}`;
+        layout = () => {
+          const failed = style(frame.theme.destructive);
+          const glyph = (live: boolean | undefined, status: string | null) =>
+            status === "failure" ? "✗" : live ? "◌" : "·";
+          const activities = entry.activities;
+          if (!expanded) {
+            const last = activities.at(-1);
+            const count = activities.length > 1 ? `${activities.length} steps · ` : "";
+            const anyFailed = activities.some((activity) => activity.status === "failure");
+            return [
+              [
+                {
+                  text: truncate(
+                    `${activities.length > 1 ? "▸" : glyph(last?.live ?? false, last?.status ?? "")} ${count}${last?.summary ?? ""}`,
+                    columns,
+                  ),
+                  style: anyFailed ? failed : muted,
+                },
+              ],
+              [],
+            ];
+          }
+          const lines: Line[] = [];
+          if (activities.length > 1)
+            lines.push([{ text: `▾ ${activities.length} steps`, style: muted }]);
+          for (const activity of activities) {
+            lines.push([
+              {
+                text: truncate(
+                  `${glyph(activity.live, activity.status)} ${activity.summary}`,
+                  columns,
+                ),
+                style: activity.status === "failure" ? failed : muted,
+              },
+            ]);
+            const detail = activity.detail ?? "";
+            if (detail === "") continue;
+            const detailLines = detail.split("\n");
+            for (const line of detailLines.slice(0, INLINE_DETAIL_LINES)) {
+              const tone = line.startsWith("+")
+                ? style(frame.theme.success)
+                : line.startsWith("-")
+                  ? failed
+                  : muted;
+              lines.push([{ text: truncate(`  ${line}`, columns), style: tone }]);
+            }
+            if (detailLines.length > INLINE_DETAIL_LINES) {
+              lines.push([
+                {
+                  text: `  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · y copies`,
+                  style: muted,
+                },
+              ]);
+            }
+          }
+          lines.push([]);
+          return lines;
+        };
+        break;
+      }
+      case "work-toggle":
+        source = `w\u0000${entry.summary}\u0000${entry.hiddenCount}`;
+        layout = () => [[{ text: truncate(`▸ ${entry.summary}`, columns), style: muted }], []];
+        break;
+      case "run-fold":
+        source = `r\u0000${entry.label}\u0000${entry.workingSince ?? ""}`;
+        layout = () => [
+          [
+            {
+              text: truncate(
+                entry.workingSince
+                  ? `◌ Working · ${elapsed(entry.workingSince, now)}`
+                  : `▸ ${entry.label}`,
+                columns,
+              ),
+              style: muted,
+            },
+          ],
+          [],
+        ];
+        if (entry.workingSince) return layout();
+        break;
+      case "thinking":
+        return [
+          [
+            {
+              text: `◌ ${entry.providerStartingLabel ?? entry.label ?? "Thinking"} · ${elapsed(entry.createdAt, now)}`,
+              style: muted,
+            },
+          ],
+          [],
+        ];
+      default:
+        source = entry.type;
+        layout = () => [
+          [{ text: `▣ ${entry.type.replace("-", " ")} (open it in the app)`, style: muted }],
+          [],
+        ];
+    }
+    const key = `${entry.id}\u0000${columns}`;
+    const cached = cache.get(key);
+    if (cached && cached.source === source) return cached.lines;
+    const lines = layout();
+    cache.set(key, { source, lines });
+    return lines;
+  }
+
+  return {
+    layout(
+      frame: Frame,
+      entries: ReadonlyArray<ThreadFeedEntry>,
+      columns: number,
+      expanded: ReadonlySet<string>,
+      now: number,
+    ): FeedLayout {
+      const lines: Line[] = [];
+      const starts: number[] = [];
+      for (const entry of entries) {
+        starts.push(lines.length);
+        for (const line of entryLines(frame, entry, columns, expanded.has(entry.id), now)) {
+          lines.push(line);
+        }
+      }
+      return { lines, starts };
+    },
+  };
+}

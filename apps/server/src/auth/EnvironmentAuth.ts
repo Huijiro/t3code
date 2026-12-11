@@ -617,6 +617,8 @@ export class EnvironmentAuth extends Context.Service<
       readonly subject?: string;
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly label?: string;
+      /** Who holds the session; a bot unless the caller says otherwise. */
+      readonly client?: Partial<Omit<AuthClientMetadata, "label">>;
     }) => Effect.Effect<IssuedBearerSession, ServerAuthInternalError>;
     readonly listSessions: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
@@ -1423,8 +1425,9 @@ export const make = Effect.gen(function* () {
         method: "bearer-access-token",
         scopes: input?.scopes ?? AuthStandardClientScopes,
         client: {
-          ...(input?.label ? { label: input.label } : {}),
           deviceType: "bot",
+          ...input?.client,
+          ...(input?.label ? { label: input.label } : {}),
         },
         ...(input?.ttl ? { ttl: input.ttl } : {}),
       })
