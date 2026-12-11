@@ -38,6 +38,8 @@ export interface ThreadRow {
   readonly updatedAt: string;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly running: boolean;
+  readonly waiting: boolean;
 }
 
 /** Every unarchived thread across enabled environments, newest first. */
@@ -57,6 +59,8 @@ export const threadRowsAtom = Atom.make((get) => {
         updatedAt: String(thread.updatedAt),
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
+        running: thread.activeRunId !== null,
+        waiting: thread.pendingRuntimeRequest !== null,
       });
     }
   }
