@@ -59,29 +59,38 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
       const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
         quietLogs: true,
       });
-      const code = yield* Effect.gen(function* () {
-        const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-        const local = Option.isSome(runtimeState)
-          ? yield* issueLocalSession(runtimeState.value.origin)
-          : undefined;
-        const { runTui } = yield* Effect.promise(() => import("@t3tools/tui"));
-        return yield* Effect.promise(() =>
-          runTui({
-            ...(local ? { local } : {}),
-            ...(Option.isSome(flags.pair) ? { pairingUrl: flags.pair.value } : {}),
-            cwd: process.cwd(),
-          }),
-        );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          EnvironmentAuth.layerRuntime.pipe(
-            Layer.provide(ServerConfig.layer(config)),
-            Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
+      const open = (local?: { readonly httpBaseUrl: string; readonly token: string }) =>
+        Effect.promise(() => import("@t3tools/tui")).pipe(
+          Effect.flatMap(({ runTui }) =>
+            Effect.promise(() =>
+              runTui({
+                ...(local ? { local } : {}),
+                ...(Option.isSome(flags.pair) ? { pairingUrl: flags.pair.value } : {}),
+                cwd: process.cwd(),
+              }),
+            ),
           ),
-        ),
-        Effect.provideService(References.MinimumLogLevel, "Error"),
-      );
+        );
+      // Pairing never opens the database, so it also works beside a server of another version.
+      const code = Option.isSome(flags.pair)
+        ? yield* open()
+        : yield* Effect.gen(function* () {
+            const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+            return yield* open(
+              Option.isSome(runtimeState)
+                ? yield* issueLocalSession(runtimeState.value.origin)
+                : undefined,
+            );
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              EnvironmentAuth.layerRuntime.pipe(
+                Layer.provide(ServerConfig.layer(config)),
+                Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
+              ),
+            ),
+            Effect.provideService(References.MinimumLogLevel, "Error"),
+          );
       if (code !== 0) return yield* new TuiExitError({ code });
     }),
   ),
