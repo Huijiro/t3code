@@ -81,6 +81,7 @@ const state = {
   notice: "",
   palette: false,
   query: "",
+  paletteIndex: 0,
   /** C only. */
   mode: "normal" as "normal" | "insert",
   zoom: false,
@@ -376,6 +377,7 @@ function paletteItems(rows: ReadonlyArray<ThreadRow>): PaletteItem[] {
 
 function palette(frame: Frame, rows: ReadonlyArray<ThreadRow>) {
   const items = paletteItems(rows);
+  state.paletteIndex = Math.min(state.paletteIndex, Math.max(0, items.length - 1));
   const box = center(frame.rect, Math.min(80, frame.rect.columns - 4), Math.min(20, frame.rect.rows - 4));
   Dialog.Root(
     frame,
@@ -386,6 +388,17 @@ function palette(frame: Frame, rows: ReadonlyArray<ThreadRow>) {
       onOpenChange: (open) => {
         state.palette = open;
         state.query = "";
+        state.paletteIndex = 0;
+      },
+      // A dialog's keys run before the focused field, so the list moves while typing in the query.
+      keys: (key) => {
+        if (matchesShortcut(key, "down")) state.paletteIndex = Math.min(items.length - 1, state.paletteIndex + 1);
+        else if (matchesShortcut(key, "up")) state.paletteIndex = Math.max(0, state.paletteIndex - 1);
+        else if (matchesShortcut(key, "enter")) {
+          const item = items[state.paletteIndex];
+          if (item) pick(item);
+        } else return false;
+        return true;
       },
     },
     (root) =>
@@ -397,17 +410,22 @@ function palette(frame: Frame, rows: ReadonlyArray<ThreadRow>) {
             id: "palette-query",
             autoFocus: true,
             value: state.query,
-            placeholder: "Type to filter",
-            onValueChange: (value) => (state.query = value),
-            onSubmit: () => items[0] && pick(items[0]),
+            placeholder: "Type to filter · ↑↓ move · enter picks · esc closes",
+            onValueChange: (value) => {
+              state.query = value;
+              state.paletteIndex = 0;
+            },
           },
           (input) => Input.Field(input, field),
         );
+        const highlighted = items[state.paletteIndex]?.value;
         Listbox.Root(
           frame,
           {
             id: "palette-items",
+            focusable: false,
             items: items.map(({ value, label }) => ({ value, label: truncate(label, list.columns - 2) })),
+            ...(highlighted ? { highlighted, value: highlighted } : {}),
             onValueChange: (value) => {
               const item = items.find((i) => i.value === value);
               if (item) pick(item);
@@ -423,6 +441,7 @@ function pick(item: PaletteItem) {
   item.run();
   state.palette = false;
   state.query = "";
+  state.paletteIndex = 0;
   redrawApp();
 }
 
@@ -477,14 +496,51 @@ function normalModeKeys(key: Key): boolean {
   return true;
 }
 
+// tui hands keys to the focused part first, and its text fields take ctrl+k (kill line) and
+// ctrl+w (delete word). App-wide shortcuts must win, so they are pulled out of the raw input.
+const GLOBAL_KEYS: Array<[RegExp, string]> = [
+  [/\x0b|\x1b\[107;5u/g, "ctrl+k"],
+  [/\x17|\x1b\[119;5u/g, "ctrl+w"],
+  [/\x18|\x1b\[120;5u/g, "ctrl+x"],
+];
+const listeners = new Set<(chunk: Uint8Array) => void>();
+process.stdin.on("data", (chunk: Buffer) => {
+  let data = chunk.toString("latin1");
+  for (const [pattern, shortcut] of GLOBAL_KEYS) {
+    data = data.replace(pattern, () => {
+      queueMicrotask(() => globalShortcut(shortcut));
+      return "";
+    });
+  }
+  if (data.length > 0) for (const listener of listeners) listener(Buffer.from(data, "latin1"));
+});
+const filteredInput = {
+  isTTY: process.stdin.isTTY,
+  setRawMode: (mode: boolean) => process.stdin.setRawMode?.(mode),
+  on: (_event: "data", listener: (chunk: Uint8Array) => void) => listeners.add(listener),
+  off: (_event: "data", listener: (chunk: Uint8Array) => void) => listeners.delete(listener),
+  write: (bytes: string | Uint8Array) => process.stdin.write?.(bytes),
+  resume: () => process.stdin.resume(),
+  pause: () => process.stdin.pause(),
+};
+
+function globalShortcut(shortcut: string) {
+  if (shortcut === "ctrl+k") {
+    state.palette = !state.palette;
+    state.query = "";
+    state.paletteIndex = 0;
+  } else if (shortcut === "ctrl+x") void interrupt(activeKey());
+  else if (shortcut === "ctrl+w" && state.variant === "B" && !state.palette) closeActive();
+  app.redraw();
+}
+
 const app = runApp({
   view,
+  input: filteredInput,
   mouse: mouse ? { motion: false } : false,
   keys: (key) => {
     let handled = true;
     if (matchesShortcut(key, "f2")) cycleVariant();
-    else if (matchesShortcut(key, "ctrl+k")) state.palette = !state.palette;
-    else if (matchesShortcut(key, "ctrl+x")) void interrupt(activeKey());
     else if (state.palette) handled = false;
     else if (state.variant === "A" && matchesShortcut(key, "ctrl+b"))
       state.beside = state.beside ? null : (activeKey() ?? null);
@@ -492,7 +548,6 @@ const app = runApp({
       app.focus(["threads", "composer:left", "composer:right"][Number(key.text) - 1]!);
     else if (state.variant === "B" && key.alt && /^[1-9]$/.test(key.text) && Number(key.text) <= state.open.length)
       state.active = Number(key.text) - 1;
-    else if (state.variant === "B" && matchesShortcut(key, "ctrl+w")) closeActive();
     else if (state.variant === "B" && matchesShortcut(key, "pageup")) scrollActive(bScroll, -10);
     else if (state.variant === "B" && matchesShortcut(key, "pagedown")) scrollActive(bScroll, 10);
     else if (state.variant === "C" && state.mode === "insert" && matchesShortcut(key, "escape"))
@@ -541,4 +596,10 @@ if (process.env.PROTOTYPE_DUMP) {
     setTimeout(() => next(i + 1), 700);
   };
   setTimeout(() => next(0), 5000);
+}
+if (process.env.PROTOTYPE_SNAP) {
+  setTimeout(() => {
+    NodeFS.writeFileSync(process.env.PROTOTYPE_SNAP!, [`focused=${app.focused()} palette=${state.palette}`, ...app.screen()].join("\n"));
+    app.exit(0);
+  }, 9000);
 }
