@@ -41,6 +41,7 @@ import {
   type Rect,
   runApp,
   split,
+  type AppOptions as TuiAppOptions,
   Textarea,
   text,
   truncate,
@@ -110,9 +111,32 @@ export interface AppOptions {
   readonly cwd?: string;
 }
 
+/** What the app needs from `runApp`'s handle; `createTestApp`'s gives the same with a shim. */
+export interface AppHandle {
+  readonly frame: Frame;
+  focus(id: string): boolean;
+  focused(): string;
+  redraw(): void;
+  exit(code?: number): void;
+}
+
 export function startApp(options: AppOptions): Promise<number> {
-  const settings = readSettings();
   const registry = AtomRegistry.make();
+  const { app, dispose } = mountApp(options, registry, runApp);
+  return app.done().then((code) => {
+    dispose();
+    registry.dispose();
+    return code;
+  });
+}
+
+/** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
+export function mountApp<A extends AppHandle>(
+  options: AppOptions,
+  registry: AtomRegistry.AtomRegistry,
+  run: (options: TuiAppOptions) => A,
+) {
+  const settings = readSettings();
   let redraw = () => {};
   const atoms = createAtomView(registry, () => redraw());
   const feeds = createFeedRenderer();
@@ -146,7 +170,7 @@ export function startApp(options: AppOptions): Promise<number> {
   let order: ReadonlyArray<EnvironmentThreadShell> = [];
   let pending: Pending[] = [];
 
-  let app: ReturnType<typeof runApp> | null = null;
+  let app: A | null = null;
 
   const notice = (message: string) => {
     ui.notice = message;
@@ -1568,7 +1592,7 @@ export function startApp(options: AppOptions): Promise<number> {
     atoms.endFrame();
   }
 
-  app = runApp({ view, mouse: settings.mouse ? { motion: false } : false });
+  app = run({ view, mouse: settings.mouse ? { motion: false } : false });
   redraw = () => app?.redraw();
 
   // Elapsed times in the feed tick once a second while the open thread runs.
@@ -1583,10 +1607,11 @@ export function startApp(options: AppOptions): Promise<number> {
 
   if (options.pairingUrl) void pair(options.pairingUrl);
 
-  return app!.done().then((code) => {
-    clearInterval(ticker);
-    atoms.dispose();
-    registry.dispose();
-    return code;
-  });
+  return {
+    app,
+    dispose: () => {
+      clearInterval(ticker);
+      atoms.dispose();
+    },
+  };
 }

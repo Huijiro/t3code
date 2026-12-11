@@ -10,7 +10,8 @@
   },
   "scripts": {
     "dev": "node src/main.ts",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vp test run"
   },
   "dependencies": {
     "@t3tools/client-runtime": "workspace:*",
