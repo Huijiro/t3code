@@ -1,5 +1,12 @@
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
-import { interruptThreadTurn, startThreadTurn } from "@t3tools/client-runtime/operations";
+import {
+  dismissThreadUserInput,
+  interruptThreadTurn,
+  respondToThreadApproval,
+  respondToThreadUserInput,
+  setThreadRuntimeMode,
+  startThreadTurn,
+} from "@t3tools/client-runtime/operations";
 import {
   createEnvironmentCatalogAtoms,
   enabledEnvironmentIds,
@@ -9,7 +16,10 @@ import {
   createRuntimeCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { createEnvironmentShellAtoms } from "@t3tools/client-runtime/state/shell";
-import { createEnvironmentThreadStateAtoms } from "@t3tools/client-runtime/state/threads";
+import {
+  createEnvironmentThreadDetailAtoms,
+  createEnvironmentThreadStateAtoms,
+} from "@t3tools/client-runtime/state/threads";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -29,6 +39,7 @@ import { connectionAtomRuntime } from "./runtime.ts";
 export const environmentCatalog = createEnvironmentCatalogAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const threadDetails = createEnvironmentThreadDetailAtoms(environmentThreads.stateAtom);
 
 export interface ThreadRow {
   readonly environmentId: EnvironmentId;
@@ -40,6 +51,8 @@ export interface ThreadRow {
   readonly interactionMode: ProviderInteractionMode;
   readonly running: boolean;
   readonly waiting: boolean;
+  readonly parentThreadId: ThreadId | null;
+  readonly subagent: boolean;
 }
 
 /** Every unarchived thread across enabled environments, newest first. */
@@ -61,6 +74,8 @@ export const threadRowsAtom = Atom.make((get) => {
         interactionMode: thread.interactionMode,
         running: thread.activeRunId !== null,
         waiting: thread.pendingRuntimeRequest !== null,
+        parentThreadId: thread.lineage.parentThreadId,
+        subagent: thread.lineage.relationshipToParent === "subagent",
       });
     }
   }
@@ -123,4 +138,24 @@ export const startTurn = createEnvironmentCommand(connectionAtomRuntime, {
 export const interruptTurn = createEnvironmentCommand(connectionAtomRuntime, {
   label: "tui:interrupt-turn",
   execute: interruptThreadTurn,
+});
+
+export const respondToApproval = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "tui:respond-to-approval",
+  execute: respondToThreadApproval,
+});
+
+export const respondToUserInput = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "tui:respond-to-user-input",
+  execute: respondToThreadUserInput,
+});
+
+export const dismissUserInput = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "tui:dismiss-user-input",
+  execute: dismissThreadUserInput,
+});
+
+export const setRuntimeMode = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "tui:set-runtime-mode",
+  execute: setThreadRuntimeMode,
 });
