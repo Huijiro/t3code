@@ -291,7 +291,7 @@ function variantA(frame: Frame, body: Rect, rows: ReadonlyArray<ThreadRow>) {
     },
     (list) => Listbox.Content(list, sidebar),
   );
-  return "tab/shift+tab cycles panes · alt+1 list · alt+2 left · alt+3 right · ctrl+b pin beside · ctrl+k palette";
+  return "tab/shift+tab cycles panes · alt+1 list · alt+2 left · alt+3 right · ctrl+b pin beside · ctrl+k/ctrl+p palette";
 }
 
 // B: one thread, full width; open threads are tabs, everything else is behind ctrl+k.
@@ -313,7 +313,7 @@ function variantB(frame: Frame, body: Rect, rows: ReadonlyArray<ThreadRow>) {
   bScroll = transcript(frame, inner, activeKey(), false);
   text(frame, body.x, rule.y, "─".repeat(body.columns), frame.theme.muted);
   composer(frame, { ...input, x: input.x + 2, columns: input.columns - 4 }, activeKey(), "composer:main", true);
-  return "ctrl+k jump/actions · alt+1..9 tab · ctrl+w close tab · pgup/pgdn scroll · mouse off: select text natively";
+  return "ctrl+k or ctrl+p jump/actions · alt+1..9 tab · ctrl+w close tab · pgup/pgdn scroll · mouse off: select text natively";
 }
 let bScroll = "";
 
@@ -500,6 +500,8 @@ function normalModeKeys(key: Key): boolean {
 // ctrl+w (delete word). App-wide shortcuts must win, so they are pulled out of the raw input.
 const GLOBAL_KEYS: Array<[RegExp, string]> = [
   [/\x0b|\x1b\[107;5u/g, "ctrl+k"],
+  // tmux setups with vim-tmux-navigator take ctrl+h/j/k/l before the app sees them.
+  [/\x10|\x1b\[112;5u/g, "ctrl+k"],
   [/\x17|\x1b\[119;5u/g, "ctrl+w"],
   [/\x18|\x1b\[120;5u/g, "ctrl+x"],
 ];
