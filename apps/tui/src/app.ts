@@ -18,6 +18,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -27,6 +28,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
@@ -83,6 +85,8 @@ interface NewThreadDraft {
   modelSelection: ModelSelection | null;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode;
+  /** The group the thread starts in. */
+  group: ThreadGroup | null;
 }
 
 type Open = { readonly kind: "thread"; readonly ref: ThreadRef } | { readonly kind: "draft" };
@@ -226,6 +230,7 @@ export function startApp(options: AppOptions): Promise<number> {
       modelSelection: previous?.modelSelection ?? null,
       runtimeMode: previous?.runtimeMode ?? null,
       interactionMode: previous?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      group: previous?.group ?? null,
     };
     ui.open = { kind: "draft" };
     focus("composer");
@@ -288,6 +293,9 @@ export function startApp(options: AppOptions): Promise<number> {
             branch: null,
             worktreePath: null,
             createdAt,
+            ...(draft.group && groupsEnabled(resolved.project.environmentId)
+              ? { group: draft.group }
+              : {}),
           },
         },
         createdAt,
@@ -348,6 +356,147 @@ export function startApp(options: AppOptions): Promise<number> {
     }
     const thread = openThread();
     return thread ? [thread] : [];
+  }
+
+  function groupsEnabled(environmentId: EnvironmentId | null) {
+    return config(environmentId)?.settings.threadGroupsEnabled === true;
+  }
+
+  /** Moves threads into or out of groups. A thread that changed group meanwhile keeps its newer one. */
+  async function setGroups(
+    chosen: ReadonlyArray<EnvironmentThreadShell>,
+    group: ThreadGroup | null,
+  ) {
+    const results = await Promise.all(
+      chosen.map((thread) =>
+        command(threadEnvironment.setGroup, thread, { group, expectedGroup: thread.group ?? null }),
+      ),
+    );
+    ui.marked.clear();
+    const failed = results.filter((result) => result._tag !== "Success").length;
+    if (failed > 0) notice(`${failed} of ${chosen.length} threads could not be updated.`);
+  }
+
+  /** Every group by name; typing a name a group has joins it, since two groups with one name are hard to tell apart. */
+  function allGroups() {
+    return [...threadGroups(threads).values()]
+      .map((members) => members[0]!.group!)
+      .toSorted((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function groupNamed(name: string) {
+    return (
+      allGroups().find((group) => group.name.toLowerCase() === name.toLowerCase()) ?? {
+        id: crypto.randomUUID(),
+        name,
+      }
+    );
+  }
+
+  function groupMenu() {
+    const draft = ui.open?.kind === "draft" && !isFocused("sidebar") ? ui.draft : null;
+    if (draft) {
+      if (!groupsEnabled(draft.environmentId)) {
+        notice("Thread groups are off on this machine. Turn them on in Settings.");
+        return;
+      }
+      ui.picker = openPicker(
+        "Start the thread in",
+        [
+          ...allGroups().map((group) => ({ value: group.id, label: group.name })),
+          { value: "", label: "No group" },
+        ],
+        (id) => {
+          draft.group = allGroups().find((group) => group.id === id) ?? null;
+        },
+        draft.group?.id ?? "",
+        {
+          create: {
+            label: (name) => `New group "${name}"`,
+            run: (name) => (draft.group = groupNamed(name)),
+          },
+        },
+      );
+      return;
+    }
+    const chosen = targets();
+    if (chosen.length === 0) {
+      notice("No thread here.");
+      return;
+    }
+    if (!chosen.every((thread) => groupsEnabled(thread.environmentId))) {
+      notice("Thread groups are off on this machine. Turn them on in Settings.");
+      return;
+    }
+    const shared = chosen[0]!.group;
+    const one = shared && chosen.every((thread) => thread.group?.id === shared.id) ? shared : null;
+    const subject =
+      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 30)}"` : `${chosen.length} threads`;
+    const items: PickerItem[] = [
+      ...allGroups()
+        .filter((group) => chosen.some((thread) => thread.group?.id !== group.id))
+        .map((group) => ({ value: `join:${group.id}`, label: `Move to ${group.name}` })),
+      ...(chosen.some((thread) => thread.group)
+        ? [{ value: "remove", label: "Remove from group" }]
+        : []),
+      ...(one
+        ? [
+            { value: "rename", label: `Rename "${one.name}"…` },
+            { value: "ungroup", label: `Ungroup "${one.name}"` },
+            { value: "new", label: `New thread in "${one.name}"` },
+          ]
+        : []),
+    ];
+    ui.picker = openPicker(
+      `Group ${subject} · type a name for a new group`,
+      items,
+      (value) => {
+        if (value.startsWith("join:")) {
+          const group = allGroups().find((candidate) => `join:${candidate.id}` === value);
+          if (group) void setGroups(chosen, group);
+        } else if (value === "remove") void setGroups(chosen, null);
+        else if (value === "ungroup" && one) {
+          // Every member, including threads a collapsed section hides.
+          void setGroups(
+            threads.filter((thread) => thread.group?.id === one.id),
+            null,
+          );
+        } else if (value === "new" && one) {
+          const at = chosen[0]!;
+          beginDraft();
+          ui.draft = {
+            ...ui.draft!,
+            environmentId: at.environmentId,
+            projectId: at.projectId,
+            group: one,
+          };
+        } else if (value === "rename" && one) {
+          ui.picker = openPicker(`Rename "${one.name}"`, [], () => {}, undefined, {
+            filter: one.name,
+            create: {
+              label: (name) => `Rename to "${name}"`,
+              run: (name) =>
+                void setGroups(
+                  threads.filter((thread) => thread.group?.id === one.id),
+                  { id: one.id, name },
+                ),
+            },
+          });
+        }
+      },
+      undefined,
+      {
+        create: {
+          label: (name) => {
+            const existing = allGroups().find(
+              (group) => group.name.toLowerCase() === name.toLowerCase(),
+            );
+            return existing ? `Move to ${existing.name}` : `New group "${name}"`;
+          },
+          run: (name) => void setGroups(chosen, groupNamed(name)),
+        },
+      },
+    );
   }
 
   /** After the open thread settles or snoozes, the next one in list order that stays, else a draft. */
@@ -701,6 +850,7 @@ export function startApp(options: AppOptions): Promise<number> {
       { value: "snooze", label: "Snooze…", group: "Actions", run: snooze },
       { value: "wake", label: "Wake or un-settle", group: "Actions", run: () => void wake() },
       { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
+      { value: "group", label: "Group…", group: "Actions", run: groupMenu },
       { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
       { value: "quit", label: "Quit", group: "Actions", run: () => app!.exit(0) },
     ];
@@ -732,7 +882,7 @@ export function startApp(options: AppOptions): Promise<number> {
         else notice("Nothing is waiting on this thread.");
       },
       c: () => beginDraft(),
-      g: () => notice("Groups aren't in the terminal client yet."),
+      g: groupMenu,
       m: modelPicker,
       n: nextNeedingYou,
       o: projectPicker,
@@ -1201,7 +1351,7 @@ export function startApp(options: AppOptions): Promise<number> {
       title.x,
       title.y,
       truncate(
-        `New thread · ${resolved.project?.title ?? "no project"}${environmentLabel ? ` · ${environmentLabel}` : ""} · local`,
+        `New thread · ${resolved.project?.title ?? "no project"}${environmentLabel ? ` · ${environmentLabel}` : ""} · local${draft.group ? ` · in ${draft.group.name}` : ""}`,
         title.columns,
       ),
       frame.theme.heading,
@@ -1209,7 +1359,7 @@ export function startApp(options: AppOptions): Promise<number> {
     const hints = [
       "Type the first message and press enter to start the thread.",
       "leader enter sends it and opens a fresh draft with the same settings.",
-      "leader o picks the project · leader m the model · leader r the run mode · leader t plan mode",
+      "leader o picks the project · leader m the model · leader r the run mode · leader t plan mode · leader g the group",
     ];
     hints.forEach((hint, index) =>
       text(frame, body.x, body.y + 1 + index, truncate(hint, body.columns), frame.theme.muted),
