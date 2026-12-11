@@ -55,6 +55,7 @@ import { createFeedRenderer, entryCopyText, entryToggles } from "./feed.ts";
 import { type Marker, markerGlyph } from "./icons.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createThreadOutbox, queuedKey, type QueuedThread } from "./outbox.ts";
+import { createNotifier, type Notifier } from "./notify.ts";
 import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
@@ -129,6 +130,7 @@ function cut<const S extends ReadonlyArray<number>>(
 export interface AppOptions {
   readonly pairingUrl?: string;
   readonly cwd?: string;
+  readonly notifier?: Notifier;
 }
 
 /** What the app needs from `runApp`'s handle; `createTestApp`'s gives the same with a shim. */
@@ -142,8 +144,11 @@ export interface AppHandle {
 
 export function startApp(options: AppOptions): Promise<number> {
   const registry = AtomRegistry.make();
-  const { app, dispose } = mountApp(options, registry, runApp);
+  const notifier = createNotifier();
+  const { app, dispose } = mountApp({ ...options, notifier }, registry, runApp);
+  notifier.start();
   return app.done().then((code) => {
+    notifier.stop();
     dispose();
     registry.dispose();
     return code;
@@ -184,7 +189,7 @@ export function mountApp<A extends AppHandle>(
     pairingUrl: "",
     pairing: false,
     loadingOlder: new Set<string>(),
-    waitingBefore: new Set<string>(),
+    markersBefore: null as Map<string, Marker | null> | null,
     composerFocused: false,
     noticeAt: 0,
   };
@@ -414,6 +419,46 @@ export function mountApp<A extends AppHandle>(
         kind: "thread",
         ref: { environmentId: item.environmentId, threadId: item.threadId },
       };
+    }
+  }
+
+  /**
+   * Each frame: says when a thread starts to need the user or a run ends, in the app for other
+   * threads and on the desktop while the terminal is in the background. A thread coming back from
+   * offline is not news: its request or result was there before.
+   */
+  function watchAttention() {
+    const now = new Date().toISOString();
+    const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
+    const before = ui.markersBefore;
+    const markers = new Map(
+      order.map((thread) => [keyOf(thread), threadMarker(thread, now).marker]),
+    );
+    ui.markersBefore = markers;
+    if (before === null) return;
+    for (const thread of order) {
+      const key = keyOf(thread);
+      const marker = markers.get(key) ?? null;
+      const was = before.get(key);
+      if (marker === was || was === undefined || was === "offline") continue;
+      const title = truncate(thread.title, 60);
+      if (marker === "needs") {
+        if (key !== openKey) {
+          ui.notice = `"${truncate(thread.title, 30)}" needs you · leader n goes there`;
+          ui.noticeAt = Date.now();
+        }
+        if (settings.notifications) options.notifier?.send("T3 Code", `${title} needs you`);
+      } else if (
+        was === "working" &&
+        (marker === null || marker === "done" || marker === "failed")
+      ) {
+        // The open thread is seen as it finishes, so it ends without a marker.
+        if (settings.notifications)
+          options.notifier?.send(
+            "T3 Code",
+            `${title} ${marker === "failed" ? "failed" : "finished"}`,
+          );
+      }
     }
   }
 
@@ -1785,15 +1830,9 @@ export function mountApp<A extends AppHandle>(
   ) {
     const now = new Date().toISOString();
     const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
-    const waiting = order.filter((thread) => threadMarker(thread, now).marker === "needs");
-    const elsewhere = waiting.filter((thread) => keyOf(thread) !== openKey);
-    for (const thread of elsewhere) {
-      if (!ui.waitingBefore.has(keyOf(thread))) {
-        ui.notice = `"${truncate(thread.title, 30)}" needs you · leader n goes there`;
-        ui.noticeAt = Date.now();
-      }
-    }
-    ui.waitingBefore = new Set(waiting.map(keyOf));
+    const elsewhere = order.filter(
+      (thread) => keyOf(thread) !== openKey && threadMarker(thread, now).marker === "needs",
+    );
     const raised = surface(frame);
     if (raised) paint(frame, rect, raised);
     const on = raised ?? {};
@@ -1923,6 +1962,7 @@ export function mountApp<A extends AppHandle>(
     sidebarRows = built.rows;
     order = built.order;
     drainOutbox();
+    watchAttention();
     if (ui.open === null && order[0]) show(order[0]);
     if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
 
@@ -1976,7 +2016,11 @@ export function mountApp<A extends AppHandle>(
     atoms.endFrame();
   }
 
-  app = run({ view, mouse: settings.mouse ? { motion: false } : false });
+  app = run({
+    view,
+    mouse: settings.mouse ? { motion: false } : false,
+    ...(options.notifier ? { input: options.notifier.input } : {}),
+  });
   redraw = () => app?.redraw();
 
   // Elapsed times in the feed tick once a second while the open thread runs.
