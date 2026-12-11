@@ -1,0 +1,18 @@
+{
+  "name": "@t3tools/tui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@t3tools/client-runtime": "workspace:*",
+    "@t3tools/contracts": "workspace:*",
+    "effect": "catalog:",
+    "tui": "0.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}
