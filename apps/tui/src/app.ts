@@ -38,7 +38,9 @@ import {
   Input,
   type Key,
   matchesShortcut,
+  paint,
   type Rect,
+  type StyleInput,
   runApp,
   split,
   type AppOptions as TuiAppOptions,
@@ -49,7 +51,8 @@ import {
 
 import { createAtomView } from "./atomBridge.ts";
 import { createFeedRenderer, entryCopyText, entryToggles } from "./feed.ts";
-import { markerGlyph } from "./icons.ts";
+import { type Marker, markerGlyph } from "./icons.ts";
+import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
@@ -97,6 +100,17 @@ const refOf = (thread: EnvironmentThreadShell): ThreadRef => ({
   threadId: thread.id,
 });
 const keyOf = (thread: EnvironmentThreadShell) => threadKey(refOf(thread));
+
+/** How long ago, in the fewest characters: "now", "5m", "3h", "2d", "6w". */
+function age(at: string | null, now: number) {
+  if (!at) return "";
+  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  if (minutes < 60 * 24 * 14) return `${Math.floor(minutes / (60 * 24))}d`;
+  return `${Math.floor(minutes / (60 * 24 * 7))}w`;
+}
 
 function cut<const S extends ReadonlyArray<number>>(
   rect: Rect,
@@ -156,6 +170,8 @@ export function mountApp<A extends AppHandle>(
     undo: null as { label: string; at: number; run: () => Promise<unknown> } | null,
     draft: null as NewThreadDraft | null,
     heldSwitches: new Map<string, ModelSelection>(),
+    /** What the open thread was last marked seen for: "opened", or a finished turn. */
+    visited: new Map<string, string>(),
     pairingUrl: "",
     pairing: false,
     loadingOlder: new Set<string>(),
@@ -166,6 +182,7 @@ export function mountApp<A extends AppHandle>(
 
   // The latest frame's derived lists, for key handlers between frames.
   let threads: ReadonlyArray<EnvironmentThreadShell> = [];
+  let connectedEnvironments = new Set<EnvironmentId>();
   let sidebarRows: ReadonlyArray<SidebarRow> = [];
   let order: ReadonlyArray<EnvironmentThreadShell> = [];
   let pending: Pending[] = [];
@@ -198,7 +215,21 @@ export function mountApp<A extends AppHandle>(
         ) ?? null)
       : null;
 
-  function visit(thread: EnvironmentThreadShell) {
+  /**
+   * Marks the open thread seen when you open it and when a turn finishes while you watch. Waits
+   * for the connection: the cache draws threads before it is up. Retries when a visit fails.
+   */
+  function visitWhenConnected(
+    thread: EnvironmentThreadShell,
+    marker: Marker | null,
+    connected: boolean,
+  ) {
+    const key = keyOf(thread);
+    const wanted = marker === "done" ? `done:${thread.updatedAt}` : "opened";
+    const visited = ui.visited.get(key);
+    if (!connected || visited === wanted || visited === "sending") return;
+    if (visited !== undefined && wanted === "opened") return;
+    ui.visited.set(key, "sending");
     void runAtomCommand(
       registry,
       threadEnvironment.visit,
@@ -207,13 +238,16 @@ export function mountApp<A extends AppHandle>(
         input: { threadId: thread.id, visitedAt: new Date().toISOString(), opened: true },
       },
       { reportFailure: false },
-    );
+    ).then((result) => {
+      if (result._tag === "Success") ui.visited.set(key, wanted);
+      else ui.visited.delete(key);
+    });
   }
 
   function show(thread: EnvironmentThreadShell) {
     ui.open = { kind: "thread", ref: refOf(thread) };
     ui.sidebarKey = keyOf(thread);
-    visit(thread);
+    ui.visited.delete(keyOf(thread));
     redraw();
   }
 
@@ -1053,59 +1087,81 @@ export function mountApp<A extends AppHandle>(
   function drawSidebar(frame: Frame, rect: Rect) {
     pane(frame, rect, { id: "sidebar", tabIndex: 1, keys: sidebarKeys }, (focused) => {
       const muted = frame.theme.muted;
+      const raised = surface(frame);
       const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
       const top = Math.max(
         0,
         Math.min(at - Math.floor(rect.rows / 2), sidebarRows.length - rect.rows),
       );
       const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
+      const now = Date.now();
       sidebarRows.slice(top, top + rect.rows).forEach((row, index) => {
         const y = rect.y + index;
-        const highlighted = focused && row.key === ui.sidebarKey;
+        const line = { ...rect, y, rows: 1 };
+        const inner = { ...line, x: line.x + 2, columns: line.columns - 3 };
+        const cursor = focused && row.key === ui.sidebarKey;
+        const isOpen = row.kind === "thread" && row.key === openKey;
+        if (cursor) paint(frame, line, frame.theme.selection);
+        else if (isOpen && raised) paint(frame, line, raised);
+        const on = cursor ? frame.theme.selection : isOpen && raised ? raised : {};
         if (row.kind === "section") {
-          const label = `${row.collapsed ? "▸" : "▾"} ${row.label}${row.collapsed ? ` ${row.count}` : ""}`;
-          text(frame, rect.x, y, truncate(label, rect.columns), {
-            ...(highlighted ? { inverse: true } : {}),
-            bold: true,
-          });
+          drawSpread(
+            frame,
+            { ...line, x: line.x + 1, columns: line.columns - 2 },
+            y,
+            `${row.collapsed ? "▸" : "▾"} ${row.label.toUpperCase()}`,
+            { ...on, ...muted, bold: true },
+            row.collapsed ? String(row.count) : "",
+            { ...on, ...muted },
+          );
           return;
         }
         if (row.kind === "group") {
-          const label = `  ${row.collapsed ? "▸" : "▾"} ${row.label} ${row.threads.length}`;
-          text(frame, rect.x, y, truncate(label, rect.columns), {
-            ...(highlighted ? { inverse: true } : {}),
-            ...frame.theme.heading,
-          });
+          drawSpread(
+            frame,
+            inner,
+            y,
+            `${row.collapsed ? "▸" : "▾"} ${row.label}`,
+            { ...on, ...frame.theme.info, bold: true },
+            String(row.threads.length),
+            { ...on, ...muted },
+          );
           return;
         }
-        const glyph = markerGlyph(settings.icons, row.marker);
-        const markColor =
+        const indent = row.depth * 2;
+        if (ui.marked.has(row.key)) text(frame, line.x, y, "✓", { ...on, ...frame.theme.primary });
+        else if (isOpen) text(frame, line.x, y, "▌", { ...on, ...frame.theme.primary });
+        const markStyle =
           row.marker === "needs"
             ? frame.theme.warning
             : row.marker === "failed"
               ? frame.theme.destructive
               : row.marker === "done"
                 ? frame.theme.success
-                : muted;
-        const indent = "  ".repeat(row.depth);
-        const markedPrefix = ui.marked.has(row.key) ? "✓" : " ";
-        const isOpen = row.key === openKey;
-        text(frame, rect.x, y, markedPrefix, frame.theme.primary);
-        text(frame, rect.x + 1 + indent.length, y, glyph, markColor);
-        text(
+                : row.marker === "working"
+                  ? frame.theme.primary
+                  : muted;
+        text(frame, inner.x + indent, y, markerGlyph(settings.icons, row.marker), {
+          ...on,
+          ...markStyle,
+        });
+        const titleStyle =
+          row.unseen || isOpen
+            ? { ...on, bold: true }
+            : row.shell.lineage.relationshipToParent === "subagent"
+              ? { ...on, ...muted }
+              : on;
+        drawSpread(
           frame,
-          rect.x + 3 + indent.length,
+          { ...inner, x: inner.x + indent + 2, columns: inner.columns - indent - 2 },
           y,
-          truncate(row.shell.title, Math.max(1, rect.columns - 3 - indent.length)),
-          {
-            ...(highlighted ? { inverse: true } : {}),
-            ...(row.unseen ? { bold: true } : {}),
-            ...(isOpen && !highlighted ? { underline: true } : {}),
-            ...(row.depth > 0 ? muted : {}),
-          },
+          row.shell.title,
+          titleStyle,
+          age(row.shell.latestUserMessageAt ?? row.shell.updatedAt, now),
+          { ...on, ...muted },
         );
       });
-      if (sidebarRows.length === 0) text(frame, rect.x, rect.y, "No threads yet.", muted);
+      if (sidebarRows.length === 0) text(frame, rect.x + 2, rect.y, "No threads yet.", muted);
     });
   }
 
@@ -1198,6 +1254,20 @@ export function mountApp<A extends AppHandle>(
     placeholder: string,
     onSubmit: (message: string) => void,
   ) {
+    const focused = isFocused("composer");
+    const raised = surface(frame);
+    // A raised block where the terminal's background is known; a border where it isn't.
+    let inner: Rect;
+    if (raised) {
+      paint(frame, rect, raised);
+      const bar = { ...raised, ...(focused ? frame.theme.primary : frame.theme.muted) };
+      for (let y = rect.y; y < rect.y + rect.rows; y++) text(frame, rect.x, y, "▌", bar);
+      inner = { x: rect.x + 1, y: rect.y + 1, columns: rect.columns - 2, rows: rect.rows - 2 };
+    } else {
+      inner = drawPanel(frame, rect, {
+        style: focused ? frame.theme.focusBorder : frame.theme.muted,
+      });
+    }
     Textarea.Root(
       frame,
       {
@@ -1222,8 +1292,11 @@ export function mountApp<A extends AppHandle>(
           ui.composerFocused = true;
           focus("composer");
         }
-        text(frame, rect.x, rect.y, "❯", frame.theme.primary);
-        Textarea.Field(root, { ...rect, x: rect.x + 2, columns: rect.columns - 2 });
+        text(frame, inner.x + 1, inner.y, "❯", {
+          ...raised,
+          ...(focused ? frame.theme.primary : frame.theme.muted),
+        });
+        Textarea.Field(root, { ...inner, x: inner.x + 3, columns: inner.columns - 4 });
       },
     );
   }
@@ -1233,33 +1306,56 @@ export function mountApp<A extends AppHandle>(
     const lines = value
       .split("\n")
       .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(1, columns))), 0);
-    return Math.min(6, Math.max(1, lines));
+    return Math.min(6, Math.max(1, lines)) + 2;
   }
 
-  function statusLine(
+  /** Under the composer: the model and modes the next turn uses, and what is running. */
+  function drawStatus(
+    frame: Frame,
+    rect: Rect,
     selection: ModelSelection | null,
     environmentId: EnvironmentId | null,
     projectId: ProjectId | null,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
-    held?: ModelSelection,
+    options: { readonly held?: ModelSelection | undefined; readonly running?: boolean } = {},
   ) {
     const serverConfig = config(environmentId);
-    const options = buildModelOptions(serverConfig, selection, projectId);
-    const model = findModelOption(serverConfig, options, selection);
+    const model = findModelOption(
+      serverConfig,
+      buildModelOptions(serverConfig, selection, projectId),
+      selection,
+    );
     const effort = selection?.options?.find(
       (option) => option.id === "reasoningEffort" || option.id === "effort",
     )?.value;
-    const heldModel = held
-      ? findModelOption(serverConfig, buildModelOptions(serverConfig, held, projectId), held)
+    const held = options.held
+      ? findModelOption(
+          serverConfig,
+          buildModelOptions(serverConfig, options.held, projectId),
+          options.held,
+        )
       : null;
-    return [
-      model ? `${model.providerLabel} · ${model.shortName}` : (selection?.model ?? "no model"),
-      ...(typeof effort === "string" ? [effort] : []),
-      runtimeModeLabel(runtimeMode),
-      ...(interactionMode === "plan" ? ["Plan"] : []),
-      ...(heldModel ? [`→ ${heldModel.shortName} (next turn)`] : []),
-    ].join(" · ");
+    const segments: Array<readonly [string, StyleInput]> = [
+      [model ? model.shortName : (selection?.model ?? "no model"), frame.theme.heading],
+      ...(model ? ([[model.providerLabel, frame.theme.muted]] as const) : []),
+      ...(typeof effort === "string" ? ([[effort, frame.theme.muted]] as const) : []),
+      [runtimeModeLabel(runtimeMode), frame.theme.muted],
+      ...(interactionMode === "plan" ? ([["Plan", frame.theme.info]] as const) : []),
+      ...(held ? ([[`→ ${held.shortName} next turn`, frame.theme.warning]] as const) : []),
+    ];
+    let x = rect.x + 1;
+    const end = rect.x + rect.columns;
+    if (options.running) {
+      x = text(frame, x, rect.y, "◌ working", frame.theme.warning);
+      x = text(frame, x, rect.y, "  ctrl+x stops", frame.theme.muted);
+      x = text(frame, x, rect.y, "   ", {});
+    }
+    segments.forEach(([label, style], index) => {
+      if (x >= end) return;
+      if (index > 0) x = text(frame, x, rect.y, " · ", frame.theme.muted);
+      x = text(frame, x, rect.y, truncate(label, Math.max(1, end - x)), style);
+    });
   }
 
   function drawThread(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
@@ -1272,39 +1368,33 @@ export function mountApp<A extends AppHandle>(
     );
     pending = requests.pendingFor(atoms, thread, subagents);
     const current = pending[0];
-    const cardRows = current ? requests.cardHeight(current, columns - 4) + 2 : 0;
+    const cardRows = current ? requests.cardHeight(current, columns - 6) + 2 : 0;
     const key = keyOf(thread);
-    const inputRows = composerRows(key, columns - 2);
-    const [title, transcript, card, rule, input, status] = cut(rect, "rows", [
+    const inputRows = composerRows(key, columns - 6);
+    const [title, rule, transcript, card, input, status] = cut(rect, "rows", [
+      1,
       1,
       -1,
       cardRows,
-      1,
       inputRows,
       1,
     ]);
     const projectTitle = project(thread.environmentId, thread.projectId)?.title ?? "";
     const { marker } = threadMarker(thread, new Date().toISOString());
-    text(frame, title.x, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
-    text(
+    visitWhenConnected(thread, marker, connectedEnvironments.has(thread.environmentId));
+    text(frame, title.x + 1, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
+    drawSpread(
       frame,
-      title.x + 2,
+      { ...title, x: title.x + 3, columns: title.columns - 4 },
       title.y,
-      truncate(
-        `${thread.title}${projectTitle ? ` · ${projectTitle}` : ""}${thread.branch ? ` · ${thread.branch}` : ""}`,
-        columns - 2,
-      ),
-      frame.theme.heading,
+      thread.title,
+      { bold: true },
+      [projectTitle, thread.branch].filter(Boolean).join(" · "),
+      frame.theme.muted,
     );
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
     drawTranscript(frame, transcript, thread);
     if (current) {
-      const cardRect = {
-        ...card,
-        x: card.x + 1,
-        y: card.y + 1,
-        columns: card.columns - 2,
-        rows: card.rows - 2,
-      };
       pane(
         frame,
         card,
@@ -1314,16 +1404,15 @@ export function mountApp<A extends AppHandle>(
           keys: (key) => (requests.keys(key, current) ? (redraw(), true) : false),
         },
         (focused) => {
-          text(
-            frame,
-            card.x,
-            card.y,
-            "─".repeat(card.columns),
-            focused ? frame.theme.primary : frame.theme.warning,
-          );
+          const tone = focused ? frame.theme.focusBorder : frame.theme.warning;
+          const inner = drawPanel(frame, card, {
+            style: tone,
+            title: current.kind === "approval" ? "Needs approval" : "Question",
+            titleStyle: { ...tone, bold: true },
+          });
           requests.draw(
             frame,
-            cardRect,
+            { ...inner, x: inner.x + 1, columns: inner.columns - 2 },
             current,
             pending.length - 1,
             current.thread.id !== thread.id,
@@ -1332,7 +1421,6 @@ export function mountApp<A extends AppHandle>(
         },
       );
     }
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
     drawComposer(
       frame,
       input,
@@ -1348,15 +1436,15 @@ export function mountApp<A extends AppHandle>(
       ui.heldSwitches.delete(key);
       void setModel(thread, held);
     }
-    text(
+    drawStatus(
       frame,
-      status.x,
-      status.y,
-      truncate(
-        `${running ? "● running · ctrl+x interrupts · " : ""}${statusLine(thread.modelSelection, thread.environmentId, thread.projectId, thread.runtimeMode, thread.interactionMode, held)}`,
-        columns,
-      ),
-      frame.theme.muted,
+      status,
+      thread.modelSelection,
+      thread.environmentId,
+      thread.projectId,
+      thread.runtimeMode,
+      thread.interactionMode,
+      { held, running },
     );
   }
 
@@ -1368,28 +1456,52 @@ export function mountApp<A extends AppHandle>(
     const environmentLabel = registry
       .get(connectionSummaryAtom)
       .environments.find((environment) => environment.environmentId === draft.environmentId)?.label;
-    const inputRows = composerRows(DRAFT_KEY, rect.columns - 2);
-    const [title, body, rule, input, status] = cut(rect, "rows", [1, -1, 1, inputRows, 1]);
+    const inputRows = composerRows(DRAFT_KEY, rect.columns - 6);
+    const [title, rule, body, input, status] = cut(rect, "rows", [1, 1, -1, inputRows, 1]);
+    drawSpread(
+      frame,
+      { ...title, x: title.x + 1, columns: title.columns - 2 },
+      title.y,
+      "New thread",
+      { bold: true },
+      [resolved.project?.title ?? "no project", environmentLabel, draft.group?.name]
+        .filter(Boolean)
+        .join(" · "),
+      frame.theme.muted,
+    );
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    const draftConfig = config(draft.environmentId);
+    const draftModel = findModelOption(
+      draftConfig,
+      buildModelOptions(draftConfig, resolved.model, draft.projectId),
+      resolved.model,
+    );
+    const choices: ReadonlyArray<Hint> = [
+      ["o", `${"project".padEnd(10)}${resolved.project?.title ?? "none"}`],
+      ["m", `${"model".padEnd(10)}${draftModel?.label ?? resolved.model?.model ?? "none"}`],
+      ["r", `${"run mode".padEnd(10)}${runtimeModeLabel(resolved.runtimeMode)}`],
+      ["t", `${"plan".padEnd(10)}${draft.interactionMode === "plan" ? "on" : "off"}`],
+      ["g", `${"group".padEnd(10)}${draft.group?.name ?? "none"}`],
+    ];
+    const left = body.x + 2;
     text(
       frame,
-      title.x,
-      title.y,
-      truncate(
-        `New thread · ${resolved.project?.title ?? "no project"}${environmentLabel ? ` · ${environmentLabel}` : ""} · local${draft.group ? ` · in ${draft.group.name}` : ""}`,
-        title.columns,
-      ),
-      frame.theme.heading,
+      left,
+      body.y + 1,
+      "Type the first message and press enter to start.",
+      frame.theme.muted,
     );
-    const hints = [
-      "Type the first message and press enter to start the thread.",
-      "leader enter sends it and opens a fresh draft with the same settings.",
-      "leader o picks the project · leader m the model · leader r the run mode · leader t plan mode · leader g the group",
-    ];
-    hints.forEach((hint, index) =>
-      text(frame, body.x, body.y + 1 + index, truncate(hint, body.columns), frame.theme.muted),
-    );
+    text(frame, left, body.y + 3, "LEADER +", frame.theme.muted);
+    choices.forEach(([key, label], index) => {
+      if (body.y + 4 + index >= body.y + body.rows) return;
+      drawHints(frame, left, body.y + 4 + index, body.columns - 4, [[key, label]]);
+    });
+    if (body.y + 10 < body.y + body.rows) {
+      drawHints(frame, left, body.y + 10, body.columns - 4, [
+        ["leader enter", "sends and opens a fresh draft"],
+      ]);
+    }
     pane(frame, { ...body, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
     drawComposer(
       frame,
       input,
@@ -1397,21 +1509,14 @@ export function mountApp<A extends AppHandle>(
       "First message of the new thread",
       (message) => void sendDraft(message, false),
     );
-    text(
+    drawStatus(
       frame,
-      status.x,
-      status.y,
-      truncate(
-        statusLine(
-          resolved.model,
-          draft.environmentId,
-          draft.projectId,
-          resolved.runtimeMode,
-          draft.interactionMode,
-        ),
-        status.columns,
-      ),
-      frame.theme.muted,
+      status,
+      resolved.model,
+      draft.environmentId,
+      draft.projectId,
+      resolved.runtimeMode,
+      draft.interactionMode,
     );
   }
 
@@ -1478,57 +1583,102 @@ export function mountApp<A extends AppHandle>(
       }
     }
     ui.waitingBefore = new Set(waiting.map(keyOf));
-    const connection = environments
-      .map((environment) =>
-        environment.phase === "connected"
-          ? environment.label
-          : `${environment.label}: ${environment.phase}`,
-      )
-      .join(" · ");
-    text(
-      frame,
-      rect.x + 1,
-      rect.y,
-      truncate(`T3 Code · ${connection}`, rect.columns - 24),
-      frame.theme.muted,
-    );
+    const raised = surface(frame);
+    if (raised) paint(frame, rect, raised);
+    const on = raised ?? {};
+    let x = rect.x + 1;
+    x = text(frame, x, rect.y, "T3 Code", { ...on, ...frame.theme.primary });
+    for (const environment of environments) {
+      const connected = environment.phase === "connected";
+      x = text(frame, x, rect.y, "  ", on);
+      x = text(frame, x, rect.y, connected ? "●" : "○", {
+        ...on,
+        ...(connected ? frame.theme.success : frame.theme.warning),
+        bold: false,
+      });
+      x = text(
+        frame,
+        x,
+        rect.y,
+        ` ${environment.label}${connected ? "" : ` ${environment.phase}`}`,
+        { ...on, ...frame.theme.muted },
+      );
+    }
     if (elsewhere.length > 0) {
-      const label = ` ${elsewhere.length} need you `;
+      const label = ` ${elsewhere.length} need${elsewhere.length === 1 ? "s" : ""} you · leader n `;
       text(frame, rect.x + rect.columns - label.length - 1, rect.y, label, {
+        ...frame.theme.warning,
         inverse: true,
-        bold: true,
       });
     }
   }
 
   function drawFooter(frame: Frame, rect: Rect) {
+    const x = rect.x + 1;
+    const columns = rect.columns - 2;
     if (ui.leader) {
-      text(
-        frame,
-        rect.x + 1,
-        rect.y,
-        truncate(
-          "leader: a answer · c new · m model · r run mode · t plan · s settle · z snooze · w wake · p pin · n next · u undo · o draft · esc",
-          rect.columns - 2,
-        ),
-        frame.theme.primary,
-      );
+      const badge = " LEADER ";
+      text(frame, x, rect.y, badge, { ...frame.theme.primary, inverse: true });
+      drawHints(frame, x + badge.length + 1, rect.y, columns - badge.length - 1, [
+        ["a", "answer"],
+        ["c", "new"],
+        ["m", "model"],
+        ["r", "run mode"],
+        ["t", "plan"],
+        ["g", "group"],
+        ["s", "settle"],
+        ["z", "snooze"],
+        ["w", "wake"],
+        ["p", "pin"],
+        ["n", "next"],
+        ["u", "undo"],
+        ["esc", "cancel"],
+      ]);
       return;
     }
-    const hint = isFocused("composer")
-      ? "enter sends · shift+enter new line · esc leaves · ctrl+space leader · ctrl+p palette"
-      : isFocused("sidebar")
-        ? "j/k move · enter opens · x marks · space leader · i composer"
-        : isFocused("transcript")
-          ? "j/k entries · enter expands · y copies · ctrl+d/u page · space leader · i composer"
-          : "space leader · ctrl+p palette";
-    text(
-      frame,
-      rect.x + 1,
-      rect.y,
-      truncate(ui.notice || hint, rect.columns - 2),
-      ui.notice ? frame.theme.warning : frame.theme.muted,
-    );
+    if (ui.notice) {
+      text(frame, x, rect.y, truncate(`› ${ui.notice}`, columns), frame.theme.info);
+      return;
+    }
+    const hints: ReadonlyArray<Hint> = isFocused("composer")
+      ? [
+          ["enter", "send"],
+          ["shift+enter", "new line"],
+          ["esc", "transcript"],
+          ["ctrl+space", "leader"],
+          ["ctrl+p", "palette"],
+        ]
+      : isFocused(CARD_ID)
+        ? [
+            ["↑↓", "choose"],
+            ["enter", "answer"],
+            ["esc", "back to composer"],
+            ["ctrl+x", "interrupt"],
+          ]
+        : isFocused("sidebar")
+          ? [
+              ["j/k", "move"],
+              ["enter", "open"],
+              ["x", "mark"],
+              ["space", "leader"],
+              ["i", "compose"],
+              ["ctrl+p", "palette"],
+            ]
+          : isFocused("transcript")
+            ? [
+                ["j/k", "entries"],
+                ["enter", "expand"],
+                ["y", "copy"],
+                ["ctrl+d/u", "page"],
+                ["h", "sidebar"],
+                ["space", "leader"],
+                ["i", "compose"],
+              ]
+            : [
+                ["space", "leader"],
+                ["ctrl+p", "palette"],
+              ];
+    drawHints(frame, x, rect.y, columns, hints);
   }
 
   function view(frame: Frame) {
@@ -1538,6 +1688,11 @@ export function mountApp<A extends AppHandle>(
       atoms.endFrame();
       return;
     }
+    connectedEnvironments = new Set(
+      summary.environments
+        .filter((environment) => environment.phase === "connected")
+        .map((environment) => environment.environmentId),
+    );
     threads = atoms.get(threadShells.visibleThreadShellsAtom);
     const built = buildSidebar({
       threads,
@@ -1553,11 +1708,11 @@ export function mountApp<A extends AppHandle>(
     shell(frame, { id: "shell", keysFirst }, () => {
       const [header, body, footer] = cut(frame.rect, "rows", [1, -1, 1]);
       drawHeader(frame, header, summary.environments);
-      const sidebarColumns = Math.min(36, Math.max(20, Math.floor(body.columns / 4)));
+      const sidebarColumns = Math.min(38, Math.max(24, Math.floor(body.columns / 4)));
       const [side, gap, main] = cut(body, "columns", [sidebarColumns, 1, -1]);
-      drawSidebar(frame, side);
-      for (let y = gap.y; y < gap.y + gap.rows; y++) text(frame, gap.x, y, "│", frame.theme.border);
-      const mainRect = { ...main, x: main.x + 1, columns: main.columns - 1 };
+      drawSidebar(frame, { ...side, y: side.y + 1, rows: side.rows - 1 });
+      for (let y = gap.y; y < gap.y + gap.rows; y++) text(frame, gap.x, y, "│", frame.theme.muted);
+      const mainRect = { ...main, x: main.x + 1, columns: main.columns - 2 };
       const thread = openThread();
       if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
       else if (thread) drawThread(frame, mainRect, thread);

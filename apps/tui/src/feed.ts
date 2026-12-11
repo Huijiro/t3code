@@ -1,5 +1,5 @@
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
-import { createMarkdown, type Frame, type Line, truncate, wrap } from "tui";
+import { createMarkdown, type Frame, type Line, surfaceOf, truncate, widthOf, wrap } from "tui";
 
 /** Inline detail stops here; the rest waits for the pager. */
 const INLINE_DETAIL_LINES = 20;
@@ -57,22 +57,33 @@ export function createFeedRenderer() {
     let layout: () => Line[];
     switch (entry.type) {
       case "message": {
-        const { role, text: body, streaming } = entry.message;
-        source = `m\u0000${role}\u0000${body}\u0000${streaming}`;
+        const { role, text, streaming } = entry.message;
+        source = `m\u0000${role}\u0000${text}\u0000${streaming}\u0000${frame.tint === null}`;
         layout =
           role === "user"
             ? () => {
-                const bold = style({ bold: true });
-                const accent = style(frame.theme.primary);
+                // A raised block, so your turns stand apart from the agent's text.
+                const raised = surfaceOf(frame.theme, frame.tint);
+                const bar = style({ ...raised, ...frame.theme.primary });
+                const body = style(raised ?? { bold: true });
+                const pad = style(raised ?? {});
+                const width = Math.max(1, columns - 3);
+                const blank = (): Line => [
+                  { text: "▌", style: bar },
+                  { text: " ".repeat(columns - 1), style: pad },
+                ];
                 return [
-                  ...wrap(body, Math.max(1, columns - 2)).map((line, index): Line => [
-                    { text: index === 0 ? "❯ " : "  ", style: accent },
-                    { text: line, style: bold },
+                  ...(raised ? [blank()] : []),
+                  ...wrap(text, width).map((line): Line => [
+                    { text: "▌ ", style: bar },
+                    { text: line, style: body },
+                    { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
                   ]),
+                  ...(raised ? [blank()] : []),
                   [],
                 ];
               }
-            : () => [...markdown!.lines(body + (streaming ? "▍" : ""), columns), []];
+            : () => [...markdown!.lines(text + (streaming ? "▍" : ""), columns), []];
         break;
       }
       case "activity-group": {
@@ -80,7 +91,7 @@ export function createFeedRenderer() {
         layout = () => {
           const failed = style(frame.theme.destructive);
           const glyph = (live: boolean | undefined, status: string | null) =>
-            status === "failure" ? "✗" : live ? "◌" : "·";
+            status === "failure" ? "✗" : live ? "◌" : "•";
           const activities = entry.activities;
           if (!expanded) {
             const last = activities.at(-1);
@@ -164,7 +175,7 @@ export function createFeedRenderer() {
           [
             {
               text: `◌ ${entry.providerStartingLabel ?? entry.label ?? "Thinking"} · ${elapsed(entry.createdAt, now)}`,
-              style: muted,
+              style: style(frame.theme.primary),
             },
           ],
           [],

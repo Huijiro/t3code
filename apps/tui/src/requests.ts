@@ -14,7 +14,17 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import type { ProviderApprovalDecision } from "@t3tools/contracts";
 import type { AtomRegistry } from "effect/reactivity";
-import { type Frame, Input, type Key, matchesShortcut, type Rect, text, truncate, wrap } from "tui";
+import {
+  type Frame,
+  Input,
+  type Key,
+  matchesShortcut,
+  paint,
+  type Rect,
+  text,
+  truncate,
+  wrap,
+} from "tui";
 
 import type { AtomView } from "./atomBridge.ts";
 import { threadDetails, threadEnvironment } from "./state.ts";
@@ -216,13 +226,10 @@ export function createRequests(context: RequestContext) {
     const hint = focused || context.isFocused(OTHER_ID) ? "" : "leader a or shift+tab answers · ";
     let y = rect.y;
     const row = (label: string, selected: boolean) => {
-      text(
-        frame,
-        rect.x,
-        y,
-        truncate(`${selected ? "›" : " "} ${label}`, rect.columns),
-        selected && focused ? { inverse: true } : {},
-      );
+      const on = selected && focused ? frame.theme.selection : {};
+      if (selected && focused) paint(frame, { ...rect, y, rows: 1 }, on);
+      text(frame, rect.x, y, selected ? "›" : " ", { ...on, ...frame.theme.primary });
+      text(frame, rect.x + 2, y, truncate(label, rect.columns - 2), on);
       y++;
     };
     if (pending.kind === "approval") {
@@ -234,10 +241,10 @@ export function createRequests(context: RequestContext) {
           `Approve ${pending.approval.requestKind.replaceAll("_", " ")}?${source}${queue}`,
           rect.columns,
         ),
-        frame.theme.warning,
+        frame.theme.heading,
       );
       for (const line of wrap(pending.approval.detail ?? "", rect.columns).slice(0, 6)) {
-        text(frame, rect.x, y++, line);
+        text(frame, rect.x, y++, line, frame.theme.code);
       }
       if (pending.approval.reason) {
         text(frame, rect.x, y++, truncate(`why: ${pending.approval.reason}`, rect.columns), muted);
@@ -260,7 +267,7 @@ export function createRequests(context: RequestContext) {
       rect.x,
       y++,
       truncate(`${question.header}${count}${source}${queue}`, rect.columns),
-      frame.theme.primary,
+      frame.theme.muted,
     );
     for (const line of wrap(question.question, rect.columns)) {
       text(frame, rect.x, y++, line, { bold: true });

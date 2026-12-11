@@ -1,4 +1,6 @@
-import { center, Dialog, type Frame, type Key, matchesShortcut, text, truncate } from "tui";
+import { center, Dialog, type Frame, type Key, matchesShortcut, paint, text, truncate } from "tui";
+
+import { drawHints, drawSpread, surface } from "./look.ts";
 
 export interface PickerItem {
   readonly value: string;
@@ -25,6 +27,8 @@ export interface Picker {
   };
   filter: string;
   index: number;
+  /** The first list row shown; the list scrolls only as far as the highlight needs. */
+  top?: number;
 }
 
 export function openPicker(
@@ -64,6 +68,14 @@ export function pickerKeys(picker: Picker, key: Key, close: () => void): boolean
     picker.index = Math.max(0, picker.index - 1);
   } else if (matchesShortcut(key, "down") || matchesShortcut(key, "ctrl+n")) {
     picker.index = Math.min(shown.length - 1, picker.index + 1);
+  } else if (matchesShortcut(key, "pageup")) {
+    picker.index = Math.max(0, picker.index - 10);
+  } else if (matchesShortcut(key, "pagedown")) {
+    picker.index = Math.min(shown.length - 1, picker.index + 10);
+  } else if (matchesShortcut(key, "home")) {
+    picker.index = 0;
+  } else if (matchesShortcut(key, "end")) {
+    picker.index = shown.length - 1;
   } else if (picker.cycle && (matchesShortcut(key, "left") || matchesShortcut(key, "right"))) {
     const item = shown[picker.index];
     if (item) picker.cycle(item.value, matchesShortcut(key, "left") ? -1 : 1);
@@ -90,9 +102,40 @@ export function pickerKeys(picker: Picker, key: Key, close: () => void): boolean
   return true;
 }
 
+type Row =
+  | { readonly kind: "heading"; readonly label: string }
+  | { readonly kind: "item"; readonly item: PickerItem; readonly index: number };
+
+/** The shown items with a heading row before each group, as the list draws them. */
+function rowsOf(shown: ReadonlyArray<PickerItem>): Row[] {
+  const rows: Row[] = [];
+  let group: string | undefined;
+  shown.forEach((item, index) => {
+    if (item.group !== undefined && item.group !== group) {
+      rows.push({ kind: "heading", label: item.group });
+    }
+    group = item.group;
+    rows.push({ kind: "item", item, index });
+  });
+  return rows;
+}
+
+/** Where the list starts so the highlighted row shows, with its heading when it's the first. */
+function scrollTop(picker: Picker, rows: ReadonlyArray<Row>, height: number) {
+  const at = rows.findIndex((row) => row.kind === "item" && row.index === picker.index);
+  if (at < 0) return 0;
+  const wanted = rows[at - 1]?.kind === "heading" ? at - 1 : at;
+  picker.top = Math.min(picker.top ?? 0, wanted);
+  if (at >= picker.top + height) picker.top = at - height + 1;
+  picker.top = Math.max(0, Math.min(picker.top, Math.max(0, rows.length - height)));
+  return picker.top;
+}
+
 export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
-  const columns = Math.min(80, frame.rect.columns - 4);
-  const rows = Math.min(24, frame.rect.rows - 2);
+  const shown = matches(picker);
+  const rows = rowsOf(shown);
+  const columns = Math.min(84, frame.rect.columns - 4);
+  const height = Math.min(rows.length + 5, Math.max(8, frame.rect.rows - 6));
   Dialog.Root(
     frame,
     {
@@ -105,51 +148,75 @@ export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
       keys: (key) => pickerKeys(picker, key, close),
     },
     (root) =>
-      Dialog.Content(root, center(frame.rect, columns, rows), (content) => {
+      Dialog.Content(root, center(frame.rect, columns, height), (content) => {
         const rect = { ...content.rect, x: content.rect.x + 1, columns: content.rect.columns - 2 };
-        const muted = frame.theme.muted;
-        text(frame, rect.x, rect.y, `› ${picker.filter}▏`, frame.theme.primary);
-        const shown = matches(picker);
-        const listRows = rect.rows - 2;
-        const top = Math.max(0, Math.min(picker.index - listRows + 1, shown.length - listRows));
-        const first = Math.max(0, Math.min(top, picker.index));
-        let y = rect.y + 1;
-        let lastGroup: string | undefined;
-        for (let i = first; i < shown.length && y < rect.y + rect.rows - 1; i++) {
-          const item = shown[i]!;
-          if (item.group !== undefined && item.group !== lastGroup && y < rect.y + rect.rows - 2) {
-            text(frame, rect.x, y++, truncate(item.group, rect.columns), frame.theme.heading);
+        // Dialogs are raised: text keeps the surface under it.
+        const on = surface(frame) ?? {};
+        const muted = { ...on, ...frame.theme.muted };
+        const count = picker.items.length > 0 ? `${shown.length}/${picker.items.length}` : "";
+        drawSpread(
+          frame,
+          rect,
+          rect.y,
+          picker.filter ? `› ${picker.filter}▏` : "› ▏",
+          { ...on, ...frame.theme.primary },
+          count,
+          muted,
+        );
+        if (!picker.filter) text(frame, rect.x + 3, rect.y, "type to search", muted);
+        text(frame, rect.x, rect.y + 1, "─".repeat(rect.columns), muted);
+        const listRows = rect.rows - 3;
+        const top = scrollTop(picker, rows, listRows);
+        rows.slice(top, top + listRows).forEach((row, offset) => {
+          const y = rect.y + 2 + offset;
+          if (row.kind === "heading") {
+            text(frame, rect.x, y, truncate(row.label.toUpperCase(), rect.columns), muted);
+            return;
           }
-          lastGroup = item.group;
-          const selected = i === picker.index;
-          const detail = item.unavailable ?? item.detail;
-          const label = truncate(
-            `${selected ? "›" : " "} ${item.label}${detail ? `  ${detail}` : ""}`,
-            rect.columns,
+          const { item } = row;
+          const selected = row.index === picker.index;
+          const line = { ...rect, y, rows: 1 };
+          if (selected) paint(frame, line, frame.theme.selection);
+          drawSpread(
+            frame,
+            { ...line, x: line.x + 1, columns: line.columns - 2 },
+            y,
+            item.label,
+            item.unavailable
+              ? { ...on, ...frame.theme.disabled }
+              : selected
+                ? { ...frame.theme.selection, bold: true }
+                : on,
+            item.unavailable ?? item.detail ?? "",
+            selected ? { ...frame.theme.selection, dim: true } : muted,
           );
+          if (selected)
+            text(frame, rect.x, y, "▌", { ...frame.theme.selection, ...frame.theme.primary });
+        });
+        if (shown.length === 0) text(frame, rect.x + 1, rect.y + 2, "Nothing matches.", muted);
+        if (rows.length > listRows) {
+          const position = Math.round((top / Math.max(1, rows.length - listRows)) * 100);
           text(
             frame,
-            rect.x,
-            y++,
-            label,
-            item.unavailable ? frame.theme.disabled : selected ? { inverse: true } : {},
+            rect.x + rect.columns - 5,
+            rect.y + rect.rows - 1,
+            `${position}%`.padStart(4),
+            muted,
           );
         }
-        if (shown.length === 0) text(frame, rect.x, y, "Nothing matches.", muted);
-        text(
+        drawHints(
           frame,
           rect.x,
           rect.y + rect.rows - 1,
-          truncate(
-            [
-              "type to filter · ↑↓ move",
-              ...(picker.cycle ? ["←→ change"] : []),
-              ...(picker.tab ? [`tab ${picker.tab.hint}`] : []),
-              "enter picks · esc closes",
-            ].join(" · "),
-            rect.columns,
-          ),
-          muted,
+          rect.columns - 6,
+          [
+            ["↑↓", "move"],
+            ...(picker.cycle ? ([["←→", "change"]] as const) : []),
+            ...(picker.tab ? ([["tab", picker.tab.hint]] as const) : []),
+            ["enter", "pick"],
+            ["esc", "close"],
+          ],
+          on,
         );
       }),
   );
