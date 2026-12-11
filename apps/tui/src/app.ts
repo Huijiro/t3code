@@ -4,6 +4,9 @@ import {
   buildModelOptions,
   findModelOption,
   groupByProvider,
+  type ModelOption,
+  optionDescriptors,
+  withOption,
 } from "@t3tools/client-runtime/model-options";
 import {
   defaultNewThreadModel,
@@ -505,39 +508,103 @@ export function startApp(options: AppOptions): Promise<number> {
       })),
     );
     const currentKey = findModelOption(serverConfig, options, current)?.key;
+    const pick = (key: string) => options.find((candidate) => candidate.key === key);
     ui.picker = openPicker(
       "Model",
       items,
       (key) => {
-        const option = options.find((candidate) => candidate.key === key);
-        if (!option) return;
-        if (draft) {
-          draft.modelSelection = option.selection;
-          return;
-        }
-        if (!thread) return;
-        const switchesProvider = option.selection.instanceId !== thread.modelSelection.instanceId;
-        const running = registry.get(feedAtom(refOf(thread))).running;
-        if (switchesProvider) {
-          ui.picker = openPicker(
-            `Switch "${truncate(thread.title, 30)}" to ${option.providerLabel}?`,
-            [
-              { value: "yes", label: running ? "Switch when this run ends" : "Switch provider" },
-              { value: "no", label: "Keep the current provider" },
-            ],
-            (answer) => {
-              if (answer !== "yes") return;
-              if (running) {
-                ui.heldSwitches.set(keyOf(thread), option.selection);
-                notice(`Switches to ${option.label} when this run ends.`);
-              } else void setModel(thread, option.selection);
-            },
-          );
-          return;
-        }
-        void setModel(thread, option.selection);
+        const option = pick(key);
+        if (option)
+          applyModel(option, option.key === currentKey && current ? current : option.selection);
       },
       currentKey,
+      {
+        tab: {
+          hint: "options",
+          run: (key) => {
+            const option = pick(key);
+            if (option) {
+              modelOptionsPicker(
+                option,
+                option.key === currentKey && current ? current : option.selection,
+              );
+            }
+          },
+        },
+      },
+    );
+  }
+
+  /** Effort, fast mode and the rest for one model; ←/→ steps a value, Enter applies them all. */
+  function modelOptionsPicker(option: ModelOption, start: ModelSelection) {
+    let selection = start;
+    const descriptors = () => optionDescriptors(option, selection);
+    const items = (): PickerItem[] =>
+      descriptors().map((descriptor) => ({
+        value: descriptor.id,
+        label: descriptor.label,
+        detail:
+          descriptor.type === "boolean"
+            ? descriptor.currentValue
+              ? "on"
+              : "off"
+            : (descriptor.options.find((choice) => choice.id === descriptor.currentValue)?.label ??
+              "default"),
+      }));
+    if (descriptors().length === 0) {
+      notice(`${option.shortName} has no options.`);
+      return;
+    }
+    const picker = openPicker(
+      `${option.shortName} options`,
+      items(),
+      () => applyModel(option, selection),
+      undefined,
+      {
+        cycle: (id, step) => {
+          const descriptor = descriptors().find((candidate) => candidate.id === id);
+          if (!descriptor) return;
+          if (descriptor.type === "boolean") {
+            selection = withOption(selection, id, !descriptor.currentValue);
+          } else {
+            const choices = descriptor.options;
+            const at = choices.findIndex((choice) => choice.id === descriptor.currentValue);
+            const next = choices[(at + step + choices.length) % choices.length];
+            if (next) selection = withOption(selection, id, next.id);
+          }
+          picker.items = items();
+        },
+      },
+    );
+    ui.picker = picker;
+  }
+
+  function applyModel(option: ModelOption, selection: ModelSelection) {
+    const thread = openThread();
+    const draft = ui.open?.kind === "draft" ? ui.draft : null;
+    if (draft) {
+      draft.modelSelection = selection;
+      return;
+    }
+    if (!thread) return;
+    const running = registry.get(feedAtom(refOf(thread))).running;
+    if (selection.instanceId === thread.modelSelection.instanceId) {
+      void setModel(thread, selection);
+      return;
+    }
+    ui.picker = openPicker(
+      `Switch "${truncate(thread.title, 30)}" to ${option.providerLabel}?`,
+      [
+        { value: "yes", label: running ? "Switch when this run ends" : "Switch provider" },
+        { value: "no", label: "Keep the current provider" },
+      ],
+      (answer) => {
+        if (answer !== "yes") return;
+        if (running) {
+          ui.heldSwitches.set(keyOf(thread), selection);
+          notice(`Switches to ${option.label} when this run ends.`);
+        } else void setModel(thread, selection);
+      },
     );
   }
 

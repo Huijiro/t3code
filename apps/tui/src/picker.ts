@@ -12,8 +12,12 @@ export interface PickerItem {
 
 export interface Picker {
   readonly title: string;
-  readonly items: ReadonlyArray<PickerItem>;
+  items: ReadonlyArray<PickerItem>;
   readonly onPick: (value: string) => void;
+  /** ←/→ on an item, for pickers whose items hold a value to step through. */
+  readonly cycle?: (value: string, step: 1 | -1) => void;
+  /** Tab on an item, for pickers with a second level. */
+  readonly tab?: { readonly hint: string; readonly run: (value: string) => void };
   filter: string;
   index: number;
 }
@@ -23,12 +27,13 @@ export function openPicker(
   items: ReadonlyArray<PickerItem>,
   onPick: (value: string) => void,
   selected?: string,
+  extra?: Pick<Picker, "cycle" | "tab">,
 ): Picker {
   const index = Math.max(
     0,
     items.findIndex((item) => item.value === selected),
   );
-  return { title, items, onPick, filter: "", index };
+  return { title, items, onPick, filter: "", index, ...extra };
 }
 
 const matches = (picker: Picker) => {
@@ -47,6 +52,12 @@ export function pickerKeys(picker: Picker, key: Key, close: () => void): boolean
     picker.index = Math.max(0, picker.index - 1);
   } else if (matchesShortcut(key, "down") || matchesShortcut(key, "ctrl+n")) {
     picker.index = Math.min(shown.length - 1, picker.index + 1);
+  } else if (picker.cycle && (matchesShortcut(key, "left") || matchesShortcut(key, "right"))) {
+    const item = shown[picker.index];
+    if (item) picker.cycle(item.value, matchesShortcut(key, "left") ? -1 : 1);
+  } else if (picker.tab && matchesShortcut(key, "tab")) {
+    const item = shown[picker.index];
+    if (item && !item.unavailable) picker.tab.run(item.value);
   } else if (matchesShortcut(key, "enter")) {
     const item = shown[picker.index];
     if (item && !item.unavailable) {
@@ -116,7 +127,15 @@ export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
           frame,
           rect.x,
           rect.y + rect.rows - 1,
-          truncate("type to filter · ↑↓ move · enter picks · esc closes", rect.columns),
+          truncate(
+            [
+              "type to filter · ↑↓ move",
+              ...(picker.cycle ? ["←→ change"] : []),
+              ...(picker.tab ? [`tab ${picker.tab.hint}`] : []),
+              "enter picks · esc closes",
+            ].join(" · "),
+            rect.columns,
+          ),
           muted,
         );
       }),
