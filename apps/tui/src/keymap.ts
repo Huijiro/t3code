@@ -80,6 +80,8 @@ export interface KeyContext {
   readonly composerFocus: boolean;
   readonly transcriptFocus: boolean;
   readonly sidebarFocus: boolean;
+  readonly vimNormal: boolean;
+  readonly vimInsert: boolean;
 }
 
 const mentionsTui = (node: KeybindingWhenNode | undefined): boolean => {

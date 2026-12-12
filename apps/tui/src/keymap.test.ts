@@ -19,8 +19,20 @@ const key = (text: string, modifiers: Partial<Pick<Key, "ctrl" | "alt" | "shift"
   ...modifiers,
 });
 
-const composer = { composerFocus: true, transcriptFocus: false, sidebarFocus: false };
-const sidebar = { composerFocus: false, transcriptFocus: false, sidebarFocus: true };
+const composer = {
+  composerFocus: true,
+  transcriptFocus: false,
+  sidebarFocus: false,
+  vimNormal: false,
+  vimInsert: false,
+};
+const sidebar = {
+  composerFocus: false,
+  transcriptFocus: false,
+  sidebarFocus: true,
+  vimNormal: false,
+  vimInsert: false,
+};
 
 /** Presses keys in order and returns the last outcome. */
 function press(keymap: ReturnType<typeof createKeymap>, context: typeof composer, keys: Key[]) {

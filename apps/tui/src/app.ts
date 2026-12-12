@@ -80,6 +80,7 @@ import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
 import { activeOrderKeyAt, activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
+import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
@@ -241,6 +242,9 @@ export function mountApp<A extends AppHandle>(
     /** A subagent of the open thread, shown read-only beside it. */
     side: null as ThreadRef | null,
     composerFocused: false,
+    /** The composer was focused last frame: focusing it again starts in insert mode. */
+    composerWasFocused: false,
+    vim: createVim(),
     noticeAt: 0,
   };
 
@@ -252,6 +256,8 @@ export function mountApp<A extends AppHandle>(
   let pending: Pending[] = [];
 
   let app: A | null = null;
+  /** The composer's text field, from its latest frame, for vim's normal-mode keys. */
+  let composerEditor: VimEditor | null = null;
 
   const notice = (message: string) => {
     ui.notice = message;
@@ -1196,6 +1202,7 @@ export function mountApp<A extends AppHandle>(
           label: "Desktop notifications",
           detail: on(settings.notifications),
         },
+        { value: "vim", label: "Vim mode", detail: on(settings.vim) },
       ],
       (value) => {
         if (value === "layout") {
@@ -1209,6 +1216,10 @@ export function mountApp<A extends AppHandle>(
         if (value === "mouse") settings = { ...settings, mouse: !settings.mouse };
         if (value === "notifications")
           settings = { ...settings, notifications: !settings.notifications };
+        if (value === "vim") {
+          settings = { ...settings, vim: !settings.vim };
+          ui.vim = createVim();
+        }
         writeSettings(settings);
         settingsPicker();
       },
@@ -1282,13 +1293,36 @@ export function mountApp<A extends AppHandle>(
     return keymapFor.keymap;
   }
 
+  const vimNormal = () => settings.vim && isFocused("composer") && ui.vim.mode === "normal";
+
   function keyContext(): KeyContext {
     return {
-      // Any text field: space types there instead of starting the leader.
-      composerFocus: isFocused("composer") || isFocused(OTHER_ID),
+      // Any text field: space types there instead of starting the leader. Vim's normal mode never types.
+      composerFocus: (isFocused("composer") && !vimNormal()) || isFocused(OTHER_ID),
       transcriptFocus: isFocused("transcript") || isFocused(SIDE_ID),
       sidebarFocus: isFocused("sidebar"),
+      vimNormal: vimNormal(),
+      vimInsert: settings.vim && isFocused("composer") && ui.vim.mode === "insert",
     };
+  }
+
+  /** Vim in the composer, ahead of the app's own keys so Esc and normal-mode letters are its. */
+  function vimKeys(key: Key): boolean {
+    if (!settings.vim || !isFocused("composer") || !composerEditor) return false;
+    if (ui.vim.mode === "insert") {
+      if (matchesShortcut(key, "escape")) {
+        ui.vim.mode = "normal";
+        return true;
+      }
+      if (!splitsEscape(ui.vim, key)) return false;
+      ui.vim.mode = "normal";
+      key = { ...key, alt: false };
+    }
+    if (matchesShortcut(key, "escape")) {
+      ui.vim.pending = null;
+      return false;
+    }
+    return normalKey(ui.vim, key, composerEditor);
   }
 
   function applyKeyOutcome(outcome: KeyOutcome, pressed: number, key: Key): boolean {
@@ -1341,6 +1375,7 @@ export function mountApp<A extends AppHandle>(
       });
       return true;
     }
+    if (vimKeys(key)) return true;
     if (layoutKeys(key)) return true;
     if (applyKeyOutcome(keymap().press(key, keyContext()), 1, key)) return true;
     if (isFocused(OTHER_ID)) {
@@ -1953,12 +1988,18 @@ export function mountApp<A extends AppHandle>(
     onSubmit: (message: string) => void,
   ) {
     const focused = isFocused("composer");
+    if (focused && !ui.composerWasFocused) ui.vim = createVim();
+    ui.composerWasFocused = focused;
+    const normal = settings.vim && ui.vim.mode === "normal";
     const raised = surface(frame);
     // A raised block where the terminal's background is known; a border where it isn't.
     let inner: Rect;
     if (raised) {
       paint(frame, rect, raised);
-      const bar = { ...raised, ...(focused ? frame.theme.primary : frame.theme.muted) };
+      const bar = {
+        ...raised,
+        ...(!focused ? frame.theme.muted : normal ? frame.theme.warning : frame.theme.primary),
+      };
       for (let y = rect.y; y < rect.y + rect.rows; y++) text(frame, rect.x, y, "▌", bar);
       inner = { x: rect.x + 1, y: rect.y + 1, columns: rect.columns - 2, rows: rect.rows - 2 };
     } else {
@@ -1990,9 +2031,10 @@ export function mountApp<A extends AppHandle>(
           ui.composerFocused = true;
           focus("composer");
         }
-        text(frame, inner.x + 1, inner.y, "❯", {
+        composerEditor = root.api;
+        text(frame, inner.x + 1, inner.y, normal ? "❮" : "❯", {
           ...raised,
-          ...(focused ? frame.theme.primary : frame.theme.muted),
+          ...(!focused ? frame.theme.muted : normal ? frame.theme.warning : frame.theme.primary),
         });
         Textarea.Field(root, { ...inner, x: inner.x + 3, columns: inner.columns - 4 });
       },
@@ -2469,62 +2511,71 @@ export function mountApp<A extends AppHandle>(
       text(frame, x, rect.y, truncate(`› ${ui.notice}`, columns), frame.theme.info);
       return;
     }
-    const hints: ReadonlyArray<Hint> = isFocused("composer")
+    const hints: ReadonlyArray<Hint> = vimNormal()
       ? [
+          ["i/a", "insert"],
+          ["hjkl w b", "move"],
+          ["x dd", "delete"],
           ["enter", "send"],
-          ["shift+enter", "new line"],
           ["esc", "transcript"],
-          ["ctrl+space", "leader"],
-          ["ctrl+p", "palette"],
+          ["space", "leader"],
         ]
-      : isFocused(CARD_ID)
+      : isFocused("composer")
         ? [
-            ["↑↓", "choose"],
-            ["enter", "answer"],
-            ["esc", "back to composer"],
-            ["ctrl+x", "interrupt"],
+            ["enter", "send"],
+            ["shift+enter", "new line"],
+            ["esc", settings.vim ? "normal" : "transcript"],
+            ["ctrl+space", "leader"],
+            ["ctrl+p", "palette"],
           ]
-        : isFocused("sidebar")
+        : isFocused(CARD_ID)
           ? [
-              ["j/k", "move"],
-              ["enter", "open"],
-              ["x", "mark"],
-              ["space", "leader"],
-              ["i", "compose"],
-              ["ctrl+p", "palette"],
+              ["↑↓", "choose"],
+              ["enter", "answer"],
+              ["esc", "back to composer"],
+              ["ctrl+x", "interrupt"],
             ]
-          : isFocused("transcript") && ui.open?.kind === "queued"
+          : isFocused("sidebar")
             ? [
-                ["r", "retry"],
-                ["e", "edit"],
-                ["d", "discard"],
-                ["h", "sidebar"],
+                ["j/k", "move"],
+                ["enter", "open"],
+                ["x", "mark"],
+                ["space", "leader"],
+                ["i", "compose"],
                 ["ctrl+p", "palette"],
               ]
-            : isFocused(SIDE_ID)
+            : isFocused("transcript") && ui.open?.kind === "queued"
               ? [
-                  ["j/k", "entries"],
-                  ["enter", "expand"],
-                  ["o", "open"],
-                  ["y", "copy"],
-                  ["h", "parent"],
-                  ["q", "close"],
+                  ["r", "retry"],
+                  ["e", "edit"],
+                  ["d", "discard"],
+                  ["h", "sidebar"],
+                  ["ctrl+p", "palette"],
                 ]
-              : isFocused("transcript")
+              : isFocused(SIDE_ID)
                 ? [
                     ["j/k", "entries"],
                     ["enter", "expand"],
                     ["o", "open"],
                     ["y", "copy"],
-                    ["ctrl+d/u", "page"],
-                    ["h", "sidebar"],
-                    ["space", "leader"],
-                    ["i", "compose"],
+                    ["h", "parent"],
+                    ["q", "close"],
                   ]
-                : [
-                    ["space", "leader"],
-                    ["ctrl+p", "palette"],
-                  ];
+                : isFocused("transcript")
+                  ? [
+                      ["j/k", "entries"],
+                      ["enter", "expand"],
+                      ["o", "open"],
+                      ["y", "copy"],
+                      ["ctrl+d/u", "page"],
+                      ["h", "sidebar"],
+                      ["space", "leader"],
+                      ["i", "compose"],
+                    ]
+                  : [
+                      ["space", "leader"],
+                      ["ctrl+p", "palette"],
+                    ];
     drawHints(frame, x, rect.y, columns, hints);
   }
 

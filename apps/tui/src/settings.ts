@@ -8,6 +8,8 @@ export interface TuiSettings {
   readonly notifications: boolean;
   /** Default: sidebar and thread. Focus: tabs. Tiles: up to four threads at once. */
   readonly layout: "default" | "focus" | "tiles";
+  /** Normal and insert modes in the composer. */
+  readonly vim: boolean;
 }
 
 const DEFAULTS: TuiSettings = {
@@ -15,6 +17,7 @@ const DEFAULTS: TuiSettings = {
   mouse: true,
   notifications: true,
   layout: "default",
+  vim: false,
 };
 
 /** The TUI's own settings, in the state folder; anything unreadable falls back to the defaults. */
@@ -28,6 +31,7 @@ export function readSettings(): TuiSettings {
       mouse: raw.mouse === false ? false : DEFAULTS.mouse,
       notifications: raw.notifications === false ? false : DEFAULTS.notifications,
       layout: raw.layout === "focus" || raw.layout === "tiles" ? raw.layout : DEFAULTS.layout,
+      vim: raw.vim === true,
     };
   } catch {
     return DEFAULTS;
