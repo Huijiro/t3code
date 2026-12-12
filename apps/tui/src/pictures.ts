@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- tmux is asked about once, at startup, outside any Effect runtime
 import * as NodeChildProcess from "node:child_process";
+import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
 
@@ -30,7 +31,7 @@ export function picture(key: string, load: () => Promise<Uint8Array>, done: () =
   while (pictures.size > KEPT) pictures.delete(pictures.keys().next().value!);
   load()
     .then((bytes) => {
-      if (pictures.has(key)) pictures.set(key, { state: "ready", image: decodePng(bytes) });
+      if (pictures.has(key)) pictures.set(key, { state: "ready", image: decode(bytes) });
     })
     .catch(() => {
       if (pictures.has(key)) pictures.set(key, FAILED);
@@ -39,13 +40,24 @@ export function picture(key: string, load: () => Promise<Uint8Array>, done: () =
   return LOADING;
 }
 
-function decodePng(bytes: Uint8Array): Image {
-  const png = PNG.sync.read(Buffer.from(bytes));
-  const step = Math.ceil(Math.max(png.width, png.height) / MAX_SIDE);
-  if (step <= 1) return createImage(new Uint8Array(png.data), png.width, png.height);
+/** A PNG or a JPEG, told apart by their first bytes rather than by a name that may lie. */
+function decode(bytes: Uint8Array): Image {
+  const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const jpg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (!png && !jpg) throw new Error("Only PNG and JPEG images can be drawn.");
+  const decoded = png
+    ? PNG.sync.read(Buffer.from(bytes))
+    : jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 256 });
+  return scaled(decoded.data, decoded.width, decoded.height);
+}
+
+/** Pixels no larger than a pane can show sharp, averaged down from the source. */
+function scaled(data: Uint8Array, sourceWidth: number, sourceHeight: number): Image {
+  const step = Math.ceil(Math.max(sourceWidth, sourceHeight) / MAX_SIDE);
+  if (step <= 1) return createImage(new Uint8Array(data), sourceWidth, sourceHeight);
   // Each pixel kept is the average of the `step` × `step` block it stands for.
-  const width = Math.floor(png.width / step);
-  const height = Math.floor(png.height / step);
+  const width = Math.floor(sourceWidth / step);
+  const height = Math.floor(sourceHeight / step);
   const out = new Uint8Array(width * height * 4);
   const area = step * step;
   for (let y = 0; y < height; y++) {
@@ -55,12 +67,12 @@ function decodePng(bytes: Uint8Array): Image {
       let b = 0;
       let a = 0;
       for (let dy = 0; dy < step; dy++) {
-        let i = ((y * step + dy) * png.width + x * step) * 4;
+        let i = ((y * step + dy) * sourceWidth + x * step) * 4;
         for (let dx = 0; dx < step; dx++, i += 4) {
-          r += png.data[i]!;
-          g += png.data[i + 1]!;
-          b += png.data[i + 2]!;
-          a += png.data[i + 3]!;
+          r += data[i]!;
+          g += data[i + 1]!;
+          b += data[i + 2]!;
+          a += data[i + 3]!;
         }
       }
       const o = (y * width + x) * 4;

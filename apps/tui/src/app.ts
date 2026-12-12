@@ -2821,6 +2821,7 @@ export function mountApp<A extends AppHandle>(
   }
 
   const PICTURE_ROWS = 10;
+  const MOST_IMAGE_BYTES = 20 * 1024 * 1024;
 
   /** Images over the rows the feed held for them, where all of those rows are in view. */
   function drawBands(
@@ -2858,6 +2859,7 @@ export function mountApp<A extends AppHandle>(
   }
 
   function threadPicture(thread: EnvironmentThreadShell, item: FeedPicture): Picture {
+    if (item.kind === "url") return picture(item.url, () => fetchImage(item.url), redraw);
     const resource: AssetResource | null =
       item.kind === "attachment"
         ? { _tag: "attachment", attachmentId: item.id, disposition: "inline" }
@@ -2886,14 +2888,21 @@ export function mountApp<A extends AppHandle>(
             ? resolveAssetUrl(connection.value.httpBaseUrl, made.relativeUrl)
             : null;
         if (url === null) return reject(new Error("The server gave no URL for the image."));
-        // oxlint-disable-next-line effecttsgo/global-fetch -- the TUI's UI code runs outside Effect.
-        fetch(url)
-          .then((response) =>
-            response.ok ? response.arrayBuffer() : Promise.reject(new Error(`${response.status}`)),
-          )
-          .then((bytes) => resolve(new Uint8Array(bytes)), reject);
+        fetchImage(url).then(resolve, reject);
       });
     });
+  }
+
+  /** An image's bytes from a URL, refusing what's too big to be one an agent shows. */
+  async function fetchImage(url: string) {
+    // oxlint-disable-next-line effecttsgo/global-fetch -- the TUI's UI code runs outside Effect.
+    const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) throw new Error(`${response.status}`);
+    if (Number(response.headers.get("content-length") ?? 0) > MOST_IMAGE_BYTES)
+      throw new Error("Too big to draw.");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > MOST_IMAGE_BYTES) throw new Error("Too big to draw.");
+    return bytes;
   }
 
   /** A thumb at the right edge for where the view is, and what's left below once you scroll up. */

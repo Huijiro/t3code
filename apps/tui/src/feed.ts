@@ -17,10 +17,11 @@ export interface FeedLayout {
   readonly bands: ReadonlyArray<FeedBand>;
 }
 
-/** An image the feed shows: one you attached, or a file the agent looked at. */
+/** An image the feed shows: one you attached, a file the agent looked at, or one a reply links. */
 export type FeedPicture =
   | { readonly kind: "attachment"; readonly id: string }
-  | { readonly kind: "path"; readonly path: string };
+  | { readonly kind: "path"; readonly path: string }
+  | { readonly kind: "url"; readonly url: string };
 
 export interface FeedBand {
   readonly line: number;
@@ -28,48 +29,71 @@ export interface FeedBand {
   readonly pictures: ReadonlyArray<FeedPicture>;
 }
 
-/** Only PNGs: the terminal gets pixels, and a PNG is the one format decoded here. */
-const isPng = (name: string) => /\.png$/i.test(name);
+/** Where an entry's images go among its lines, before rows are held for them. */
+interface Slot {
+  readonly line: number;
+  readonly pictures: ReadonlyArray<FeedPicture>;
+  /** What stands in for them when there's no room to draw. */
+  readonly label: string;
+}
+
+/** PNG and JPEG are the formats decoded here. */
+const isDrawableFile = (name: string) => /\.(png|jpe?g)$/i.test(name);
+const isWebUrl = (src: string) => /^https?:\/\//i.test(src);
+/** A web image without one of these is tried, and says so if it can't be drawn. */
+const UNDRAWABLE = /\.(gif|webp|svg|avif|bmp|tiff?|ico)(?:[?#]|$)/i;
 const MOST_PICTURES = 4;
 
-const MARKDOWN_IMAGE = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g;
-/** By message text: a reply's images are looked for once, not on every frame. */
-const markdownPictures = new Map<string, ReadonlyArray<FeedPicture>>();
+const MARKDOWN_IMAGE = /!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g;
 
-/** PNGs a reply shows with `![alt](path)`, outside code. */
-function picturesInMarkdown(text: string): ReadonlyArray<FeedPicture> {
-  const known = markdownPictures.get(text);
+interface MarkdownImage {
+  readonly start: number;
+  readonly end: number;
+  readonly alt: string;
+  readonly picture: FeedPicture;
+}
+
+/** By message text: a reply's images are looked for once, not on every frame. */
+const markdownImages = new Map<string, ReadonlyArray<MarkdownImage>>();
+
+/** The images a reply shows with `![alt](src)` that can be drawn, outside code. */
+function imagesInMarkdown(text: string): ReadonlyArray<MarkdownImage> {
+  const known = markdownImages.get(text);
   if (known) return known;
-  const found: FeedPicture[] = [];
+  const found: MarkdownImage[] = [];
   if (text.includes("![")) {
     for (const match of text.matchAll(MARKDOWN_IMAGE)) {
-      const path = (match[1] ?? match[2])!;
-      if (isPng(path) && !/^https?:/i.test(path) && !isInsideMarkdownCode(text, match.index + 1))
-        found.push({ kind: "path", path });
+      const src = (match[2] ?? match[3])!;
+      const web = isWebUrl(src);
+      if (web ? UNDRAWABLE.test(src) : !isDrawableFile(src)) continue;
+      if (isInsideMarkdownCode(text, match.index + 1)) continue;
+      found.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        alt: match[1] || shortPaths(src),
+        picture: web ? { kind: "url", url: src } : { kind: "path", path: src },
+      });
     }
   }
-  if (markdownPictures.size > 500) markdownPictures.clear();
-  markdownPictures.set(text, found);
+  if (markdownImages.size > 500) markdownImages.clear();
+  markdownImages.set(text, found);
   return found;
 }
 
-function picturesOf(entry: ThreadFeedEntry): ReadonlyArray<FeedPicture> {
-  if (entry.type === "message") {
-    if (entry.message.role !== "user") {
-      return entry.message.streaming
-        ? []
-        : picturesInMarkdown(entry.message.text).slice(0, MOST_PICTURES);
-    }
+/** Images shown after the entry: your attachments, and the files the agent looked at. */
+function trailingPictures(entry: ThreadFeedEntry): ReadonlyArray<FeedPicture> {
+  if (entry.type === "message" && entry.message.role === "user") {
     return entry.message.attachments
       .filter(
-        (attachment) => attachment.type === "image" && /^image\/png$/i.test(attachment.mimeType),
+        (attachment) =>
+          attachment.type === "image" && /^image\/(png|jpe?g)$/i.test(attachment.mimeType),
       )
       .map((attachment) => ({ kind: "attachment" as const, id: attachment.id }))
       .slice(0, MOST_PICTURES);
   }
   if (entry.type === "viewed-images") {
     return entry.images
-      .filter((image) => !image.pending && isPng(image.path))
+      .filter((image) => !image.pending && isDrawableFile(image.path))
       .map((image) => ({ kind: "path" as const, path: image.path }))
       .slice(0, MOST_PICTURES);
   }
@@ -238,7 +262,10 @@ export const entryToggles = (entry: ThreadFeedEntry) =>
 export function createFeedRenderer() {
   let markdown: ReturnType<typeof createMarkdown> | null = null;
   /** `spin` is the line whose glyph (its second span) turns while the entry is live, or -1. */
-  const cache = new Map<string, { source: string; lines: Line[]; spin: number }>();
+  const cache = new Map<
+    string,
+    { source: string; lines: Line[]; spin: number; slots?: ReadonlyArray<Slot> }
+  >();
 
   function entryLines(
     frame: Frame,
@@ -246,7 +273,7 @@ export function createFeedRenderer() {
     columns: number,
     expanded: boolean,
     now: number,
-  ): { lines: Line[]; spin: number } {
+  ): { lines: Line[]; spin: number; slots?: ReadonlyArray<Slot> } {
     markdown ??= createMarkdown(frame.styles, frame.theme);
     const style = frame.styles.style.bind(frame.styles);
     const muted = style(frame.theme.muted);
@@ -273,7 +300,7 @@ export function createFeedRenderer() {
       ];
     };
     let source: string;
-    let layout: () => { lines: Line[]; spin: number };
+    let layout: () => { lines: Line[]; spin: number; slots?: ReadonlyArray<Slot> };
     switch (entry.type) {
       case "message": {
         const { role, text, streaming, attachments } = entry.message;
@@ -307,12 +334,53 @@ export function createFeedRenderer() {
                 return { lines, spin: -1 };
               }
             : () => {
-                const lines = markdown!.lines(
-                  streaming ? `${autolinkMarkdown(text).trimEnd()}▍` : autolinkMarkdown(text),
-                  columns,
-                );
-                while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
-                return { lines: tightenHeadings(frame, lines), spin: -1 };
+                const images = streaming ? [] : imagesInMarkdown(text);
+                if (images.length === 0) {
+                  const lines = markdown!.lines(
+                    streaming ? `${autolinkMarkdown(text).trimEnd()}▍` : autolinkMarkdown(text),
+                    columns,
+                  );
+                  while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
+                  return { lines: tightenHeadings(frame, lines), spin: -1 };
+                }
+                // The text between images is laid out piece by piece, each image held a place
+                // where it stood; images with only space between them share a row.
+                const lines: Line[] = [];
+                const slots: Slot[] = [];
+                const prose = (piece: string) => {
+                  if (piece.trim() === "") return;
+                  const laid = markdown!.lines(autolinkMarkdown(piece), columns);
+                  while (laid.length > 0 && laid.at(-1)!.length === 0) laid.pop();
+                  if (lines.length > 0) lines.push([]);
+                  lines.push(...tightenHeadings(frame, laid));
+                };
+                let from = 0;
+                let group: MarkdownImage[] = [];
+                const place = () => {
+                  if (group.length === 0) return;
+                  for (let at = 0; at < group.length; at += MOST_PICTURES) {
+                    const row = group.slice(at, at + MOST_PICTURES);
+                    if (lines.length > 0) lines.push([]);
+                    slots.push({
+                      line: lines.length,
+                      pictures: row.map((image) => image.picture),
+                      label: row.map((image) => image.alt).join(", "),
+                    });
+                  }
+                  group = [];
+                };
+                for (const image of images) {
+                  const between = text.slice(from, image.start);
+                  if (between.trim() !== "") {
+                    place();
+                    prose(between);
+                  }
+                  group.push(image);
+                  from = image.end;
+                }
+                place();
+                prose(text.slice(from));
+                return { lines, spin: -1, slots };
               };
         break;
       }
@@ -487,21 +555,33 @@ export function createFeedRenderer() {
         if (gapBetween(previous, kind) > 0) lines.push([]);
         previous = kind;
         starts.push(lines.length);
-        const { lines: laid, spin } = entryLines(
-          frame,
-          entry,
-          columns,
-          expanded.has(entry.id),
-          now,
-        );
+        const {
+          lines: laid,
+          spin,
+          slots,
+        } = entryLines(frame, entry, columns, expanded.has(entry.id), now);
         lastSpins = spin >= 0;
         if (spin >= 0) spinning = lines.length + spin;
-        lines.push(...laid);
-        const pictures = pictureRows > 0 ? picturesOf(entry) : [];
-        if (pictures.length > 0) {
-          bands.push({ line: lines.length, rows: pictureRows, pictures });
-          for (let row = 0; row < pictureRows; row++) lines.push([]);
+        const trailing = trailingPictures(entry);
+        const all =
+          trailing.length > 0
+            ? [...(slots ?? []), { line: laid.length, pictures: trailing, label: "" }]
+            : (slots ?? []);
+        let from = 0;
+        for (const slot of all) {
+          lines.push(...laid.slice(from, slot.line));
+          from = slot.line;
+          if (pictureRows > 0) {
+            bands.push({ line: lines.length, rows: pictureRows, pictures: slot.pictures });
+            for (let row = 0; row < pictureRows; row++) lines.push([]);
+          } else if (slot.label) {
+            const muted = frame.styles.style(frame.theme.muted);
+            lines.push([
+              { text: `▣ ${truncate(slot.label, Math.max(1, columns - 2))}`, style: muted },
+            ]);
+          }
         }
+        lines.push(...laid.slice(from));
         ends.push(lines.length);
       }
       // One spinner: the lowest live row, nearest where the work happens.
