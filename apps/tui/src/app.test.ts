@@ -91,7 +91,7 @@ function mount(shells: ReadonlyArray<EnvironmentThreadShell> = [thread], columns
         connectionSummaryAtom,
         {
           ready: true,
-          environments: [{ environmentId, label: "test", phase: "connected", shell: null }],
+          environments: [{ environmentId, label: "test", phase: "connected", shell: "live" }],
         },
       ],
       [threadShells.visibleThreadShellsAtom, shells],

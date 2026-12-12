@@ -2769,7 +2769,15 @@ export function mountApp<A extends AppHandle>(
     order = built.order;
     drainOutbox();
     watchAttention();
-    if (ui.open === null && order[0]) show(order[0]);
+    // A cached list can be out of order: opening its first thread would flash the wrong one.
+    const settled = atoms
+      .get(connectionSummaryAtom)
+      .environments.every(
+        (environment) =>
+          environment.shell === "live" ||
+          (environment.phase !== "connected" && environment.phase !== "connecting"),
+      );
+    if (ui.open === null && settled && order[0]) show(order[0]);
     if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
 
     shell(frame, { id: "shell", keysFirst }, () => {
