@@ -91,6 +91,26 @@ export const entryPages = (entry: ThreadFeedEntry) =>
   entry.type === "message" || entry.type === "activity-group";
 
 /** An entry whole, for the pager: messages as Markdown, every step with all of its detail. */
+/** A unified diff, coloured: additions, removals, hunk headers, and the rest dimmed. */
+export function diffLines(frame: Frame, diff: string, columns: number): Line[] {
+  const lines: Line[] = [];
+  for (const raw of diff.split("\n")) {
+    const tone =
+      raw.startsWith("+++") || raw.startsWith("---")
+        ? frame.theme.muted
+        : raw.startsWith("+")
+          ? frame.theme.success
+          : raw.startsWith("-")
+            ? frame.theme.destructive
+            : raw.startsWith("@@")
+              ? frame.theme.info
+              : frame.theme.muted;
+    if (raw === "") lines.push([]);
+    for (const line of wrap(raw, columns)) lines.push(linkedLine(line, tone, frame.styles));
+  }
+  return lines;
+}
+
 export function entryPagerLines(frame: Frame, entry: ThreadFeedEntry, columns: number): Line[] {
   const style = frame.styles.style.bind(frame.styles);
   const muted = style(frame.theme.muted);

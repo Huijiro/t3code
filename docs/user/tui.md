@@ -30,6 +30,12 @@ The terminal app opens on its home screen, a message box for a new thread in the
 
 **New thread from pull request…** in the palette lists the project's open pull requests; you can also type a PR number or URL. The thread runs in its own worktree on the pull request's branch.
 
+## Changes
+
+**Leader d** opens the open thread's uncommitted changes beside it: the branch, how far it is ahead of or behind its upstream, its pull request, and each changed file with its added and removed lines. `j`/`k` pick a file and **Enter** opens its diff full screen. **q** closes the panel; it otherwise stays open as you move between threads. It shows the folder the thread runs in, its worktree or the project folder, and needs a window at least about 130 columns wide. In Tiles it zooms the thread to make room.
+
+When a subagent is open too, the two share the pane as tabs: **[** and **]** switch between them.
+
 ## Layouts
 
 Choose one in **Settings…** or with **Layout…** in the palette:

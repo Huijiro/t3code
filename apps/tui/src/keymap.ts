@@ -51,6 +51,7 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: ["leader", "o"], command: "tui.draftSettings", when: "tui" },
   { key: ["leader", "enter"], command: "composer.sendAndNewThread", when: "tui" },
   { key: ["leader", "."], command: "tui.threadMenu", when: "tui" },
+  { key: ["leader", "d"], command: "tui.changes", when: "tui" },
   // The transcript: plain keys scroll a line, as the wheel does; shifted ones step by entry.
   ...(["j", "down", "ctrl+e"] as const).map((key) => entry(key, "tui.transcript.lineDown")),
   ...(["k", "up", "ctrl+y"] as const).map((key) => entry(key, "tui.transcript.lineUp")),
@@ -105,6 +106,7 @@ const HINT_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.sendAndNewThread": "send + new",
   "tui.settings": "settings",
   "tui.threadMenu": "thread…",
+  "tui.changes": "changes",
   "tui.thread.archive": "archive",
   "commandPalette.toggle": "palette",
   "thread.stop": "interrupt",

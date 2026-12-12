@@ -149,6 +149,7 @@ const TUI_KEYBINDING_COMMANDS = [
   "tui.draftSettings",
   "tui.settings",
   "tui.threadMenu",
+  "tui.changes",
   "tui.focus.left",
   "tui.focus.down",
   "tui.focus.up",

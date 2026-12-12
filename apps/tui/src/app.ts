@@ -65,6 +65,7 @@ import { createAtomView } from "./atomBridge.ts";
 import {
   createFeedRenderer,
   codeBlocks,
+  diffLines,
   entryCopyText,
   entryPagerLines,
   entryPages,
@@ -104,6 +105,7 @@ import {
   type FeedView,
   gitEnvironment,
   pullRequestEnvironment,
+  reviewEnvironment,
   serverEnvironment,
   threadEnvironment,
   threadKey,
@@ -213,6 +215,11 @@ export function startApp(options: AppOptions): Promise<number> {
 
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
+const CHANGES_ID = "changes";
+
+/** A path cut from the front, so its file name stays: "…/src/app.ts". */
+const tail = (path: string, columns: number) =>
+  widthOf(path) <= columns ? path : `…${path.slice(path.length - Math.max(1, columns - 1))}`;
 
 function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   const next = new Set(set);
@@ -299,6 +306,17 @@ export function mountApp<A extends AppHandle>(
     runSettings: new Map<string, string[]>(),
     /** A subagent of the open thread, shown read-only beside it. */
     side: null as ThreadRef | null,
+    /** The changes panel: open until closed, across threads. */
+    changesOpen: false,
+    /** Which tab the right pane shows when a subagent is open too. */
+    rightTab: "changes" as "changes" | "subagent",
+    changesCursor: 0,
+    /** Tiles zoomed to make room for the panel, so closing it un-zooms them. */
+    changesZoomed: false,
+    /** Focus the panel once it's drawn. */
+    focusChanges: false,
+    /** The main area's width last frame, to tell whether the panel fits. */
+    mainColumns: 0,
     /** Earlier runs opened from their "Worked for …" fold; new sets, so the feed's cache sees a change. */
     expandedRuns: new Set<RunId>() as ReadonlySet<RunId>,
     /** Tool groups opened past their "show more" row. */
@@ -398,6 +416,7 @@ export function mountApp<A extends AppHandle>(
     if (parent) {
       ui.open = { kind: "thread", ref: refOf(parent) };
       ui.side = refOf(thread);
+      ui.rightTab = "subagent";
     } else {
       ui.open = { kind: "thread", ref: refOf(thread) };
       const side = sideThread();
@@ -1470,6 +1489,27 @@ export function mountApp<A extends AppHandle>(
     return null;
   }
 
+  /** Calls back once a query answers, holding it open until then. */
+  function whenLoaded<A, E>(
+    atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+    done: (value: A | null) => void,
+  ) {
+    let release: (() => void) | null = null;
+    let settled = false;
+    const check = () => {
+      if (settled) return;
+      const result = registry.get(atom);
+      if (result._tag === "Initial") return;
+      settled = true;
+      release?.();
+      done(result._tag === "Success" ? result.value : null);
+      redraw();
+    };
+    release = registry.subscribe(atom, check);
+    check();
+    if (settled) release();
+  }
+
   /** Lists "Loading…" in a picker until the query answers, then what it found. */
   function fillWhenLoaded<A, E>(
     picker: Picker,
@@ -1854,6 +1894,7 @@ export function mountApp<A extends AppHandle>(
     "tui.draftSettings": draftSettingsMenu,
     "tui.settings": settingsPicker,
     "tui.threadMenu": threadMenu,
+    "tui.changes": toggleChanges,
     "tui.focus.left": () => focusToward("left"),
     "tui.focus.down": () => focusToward("down"),
     "tui.focus.up": () => focusToward("up"),
@@ -1874,6 +1915,8 @@ export function mountApp<A extends AppHandle>(
     "tui.tile.down": () => moveTile(0, 1),
     "tui.tile.zoom": () => {
       ui.zoomed = !ui.zoomed;
+      // The panel lives in the zoomed tile.
+      if (!ui.zoomed && ui.changesOpen) closeChanges();
     },
     "tui.tile.close": closeTile,
   };
@@ -2138,7 +2181,11 @@ export function mountApp<A extends AppHandle>(
     if (isSide) {
       if (ch === "q") {
         ui.side = null;
+        ui.rightTab = "changes";
         app!.focus("transcript");
+      } else if ((ch === "[" || ch === "]") && ui.changesOpen) {
+        ui.rightTab = "changes";
+        focus(CHANGES_ID);
       } else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape")) {
         app!.focus("transcript");
       } else return false;
@@ -2559,27 +2606,247 @@ export function mountApp<A extends AppHandle>(
     ui.feedCursor.set(feedKey, entry);
   }
 
+  /** Leader d: the open thread's uncommitted changes, beside it. */
+  function toggleChanges() {
+    if (ui.changesOpen) return closeChanges();
+    if (!openThread()) {
+      notice("Open a thread to see its changes.");
+      return;
+    }
+    ui.changesOpen = true;
+    ui.rightTab = "changes";
+    ui.changesCursor = 0;
+    if (settings.layout === "tiles" && !ui.zoomed) {
+      ui.zoomed = true;
+      ui.changesZoomed = true;
+    }
+    ui.focusChanges = true;
+    if (ui.mainColumns < 100 && !ui.changesZoomed) {
+      notice("Changes need a wider window; they show once it's wide enough.");
+    }
+  }
+
+  function closeChanges() {
+    ui.changesOpen = false;
+    if (ui.changesZoomed) ui.zoomed = false;
+    ui.changesZoomed = false;
+    if (isFocused(CHANGES_ID)) focus("transcript");
+  }
+
+  /** Where the thread runs: its worktree, else its project's folder. */
+  function threadFolder(thread: EnvironmentThreadShell) {
+    if (thread.worktreePath) return { cwd: thread.worktreePath, label: "worktree" };
+    const root = project(thread.environmentId, thread.projectId)?.workspaceRoot;
+    return root ? { cwd: root, label: "project folder" } : null;
+  }
+
+  function drawRightTabs(frame: Frame, rect: Rect, tab: "changes" | "subagent") {
+    let x = rect.x;
+    for (const [value, label] of [
+      ["changes", "Changes"],
+      ["subagent", "Subagent"],
+    ] as const) {
+      const on = value === tab;
+      text(
+        frame,
+        x,
+        rect.y,
+        ` ${label} `,
+        on ? { ...frame.theme.primary, bold: true } : frame.theme.muted,
+      );
+      x += widthOf(label) + 3;
+    }
+    text(frame, x, rect.y, "[ ] switch", frame.theme.muted);
+  }
+
+  function changesStatus(thread: EnvironmentThreadShell) {
+    const folder = threadFolder(thread);
+    if (!folder) return { folder, status: null, state: "none" as const };
+    const result = atoms.get(
+      vcsEnvironment.status({
+        environmentId: thread.environmentId,
+        input: { cwd: folder.cwd, omitWorkingTreeFiles: false },
+      }),
+    );
+    return {
+      folder,
+      status: AsyncResult.getOrElse(result, () => null),
+      state: result._tag === "Failure" ? ("failed" as const) : ("ok" as const),
+    };
+  }
+
+  function openFileDiff(thread: EnvironmentThreadShell, cwd: string, path: string) {
+    notice(`Reading ${tail(path, 40)}…`);
+    whenLoaded(
+      reviewEnvironment.diffPreview({
+        environmentId: thread.environmentId,
+        input: {
+          cwd,
+          sourceKind: "working-tree",
+          file: { path, previousPath: null, sourceKind: "working-tree" },
+        },
+      }),
+      (result) => {
+        const diff = result?.sources.find((source) => source.kind === "working-tree")?.diff;
+        if (!diff) return notice(result ? "No diff for this file." : "Couldn't read the diff.");
+        ui.notice = "";
+        ui.pager = openPager(path, diff, (frame, columns) => diffLines(frame, diff, columns));
+      },
+    );
+  }
+
+  /** The thread's uncommitted changes: branch, upstream, PR, and each changed file. */
+  function drawChanges(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+    const { folder, status, state } = changesStatus(thread);
+    const files = status?.workingTree.files ?? [];
+    ui.changesCursor = Math.max(0, Math.min(ui.changesCursor, files.length - 1));
+    const keys = (key: Key) => {
+      const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
+      const file = files[ui.changesCursor];
+      if (ch === "j" || matchesShortcut(key, "down")) ui.changesCursor++;
+      else if (ch === "k" || matchesShortcut(key, "up")) ui.changesCursor--;
+      else if (ch === "g") ui.changesCursor = 0;
+      else if (ch === "G") ui.changesCursor = files.length - 1;
+      else if (matchesShortcut(key, "enter") || ch === "o") {
+        if (file && folder) openFileDiff(thread, folder.cwd, file.path);
+      } else if (ch === "q") closeChanges();
+      else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape"))
+        focus("transcript");
+      else if (ch === "i") focus("composer");
+      else if ((ch === "[" || ch === "]") && sideThread()) {
+        ui.rightTab = "subagent";
+        focus(SIDE_ID);
+      } else return false;
+      redraw();
+      return true;
+    };
+    const listTop = rect.y + 3;
+    const listRows = Math.max(0, rect.rows - 4);
+    const top = Math.max(0, ui.changesCursor - listRows + 1);
+    const mouse = (key: Key) => {
+      if (key.mouse?.action !== "press" || key.mouse.button !== "left") return false;
+      const index = top + key.mouse.y - listTop;
+      const file = files[index];
+      if (!file || !folder) return false;
+      ui.changesCursor = index;
+      openFileDiff(thread, folder.cwd, file.path);
+      return true;
+    };
+    pane(frame, rect, { id: CHANGES_ID, tabIndex: 3, keys, mouse }, (focused) => {
+      if (ui.focusChanges) {
+        ui.focusChanges = false;
+        focus(CHANGES_ID);
+      }
+      const repo = status?.isRepo ? status : null;
+      const branch = repo ? (repo.refName ?? "detached") : "";
+      const remote = repo
+        ? [
+            repo.aheadCount > 0 ? `↑${repo.aheadCount}` : null,
+            repo.behindCount > 0 ? `↓${repo.behindCount}` : null,
+            repo.pr ? `PR #${repo.pr.number} ${repo.pr.state}` : null,
+          ]
+            .filter(Boolean)
+            .join("  ")
+        : "";
+      drawSpread(
+        frame,
+        rect,
+        rect.y,
+        branch || "Changes",
+        frame.theme.heading,
+        remote,
+        frame.theme.muted,
+      );
+      const totals = repo
+        ? `${files.length} file${files.length === 1 ? "" : "s"}  +${repo.workingTree.insertions} −${repo.workingTree.deletions}`
+        : "";
+      drawSpread(
+        frame,
+        rect,
+        rect.y + 1,
+        folder?.label ?? "",
+        frame.theme.muted,
+        totals,
+        frame.theme.muted,
+      );
+      text(frame, rect.x, rect.y + 2, "─".repeat(rect.columns), frame.theme.muted);
+      const message =
+        folder === null
+          ? "This thread has no folder."
+          : state === "failed"
+            ? "Couldn't read the status."
+            : status === null
+              ? "Reading…"
+              : !status.isRepo
+                ? "Not a Git repository."
+                : files.length === 0
+                  ? "No uncommitted changes."
+                  : null;
+      if (message) text(frame, rect.x, listTop, message, frame.theme.muted);
+      files.slice(top, top + listRows).forEach((file, index) => {
+        const y = listTop + index;
+        const counts = `+${file.insertions} −${file.deletions}`;
+        const selected = focused && top + index === ui.changesCursor;
+        if (selected)
+          paint(frame, { x: rect.x, y, columns: rect.columns, rows: 1 }, frame.theme.selection);
+        const pathColumns = Math.max(4, rect.columns - widthOf(counts) - 3);
+        text(
+          frame,
+          rect.x + 1,
+          y,
+          tail(file.path, pathColumns),
+          selected ? frame.theme.selection : {},
+        );
+        text(frame, rect.x + rect.columns - widthOf(counts), y, counts, frame.theme.muted);
+      });
+      text(
+        frame,
+        rect.x,
+        rect.y + rect.rows - 1,
+        truncate(
+          focused
+            ? "enter diff · q close · h back"
+            : status?.workingTree.filesOmitted
+              ? "more files not listed"
+              : "",
+          rect.columns,
+        ),
+        frame.theme.muted,
+      );
+    });
+  }
+
   /** The open thread, draft or queued thread, with its subagent beside it when one is open. */
   function drawMain(frame: Frame, mainRect: Rect, ready: boolean) {
     const thread = openThread();
     const queued = ui.open?.kind === "queued" ? queuedItem(ui.open.threadId) : null;
+    ui.mainColumns = mainRect.columns;
     if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
     else if (queued) drawQueued(frame, mainRect, queued);
     else if (thread) {
       const side = sideThread();
-      if (!side) drawThread(frame, mainRect, thread);
-      else if (mainRect.columns < 100) {
-        // Too narrow for both: the subagent covers its parent until q closes it.
-        drawThread(frame, mainRect, thread);
-        paint(frame, mainRect, {});
-        drawSubagent(frame, mainRect, side);
-      } else {
+      // Too narrow for a second column, the changes panel waits; a subagent covers its parent.
+      const changes = ui.changesOpen && mainRect.columns >= 100;
+      const tab = side && (ui.rightTab === "subagent" || !changes) ? "subagent" : "changes";
+      if (!side && !changes) drawThread(frame, mainRect, thread);
+      else if (tab === "changes" || mainRect.columns >= 100) {
         const sideColumns = Math.max(40, Math.floor(mainRect.columns * 0.4));
         const [left, rule, right] = cut(mainRect, "columns", [-1, 2, sideColumns]);
         drawThread(frame, left, thread);
         for (let y = rule.y; y < rule.y + rule.rows; y++)
           text(frame, rule.x + 1, y, "│", frame.theme.muted);
-        drawSubagent(frame, { ...right, x: right.x + 1, columns: right.columns - 1 }, side);
+        let pane = { ...right, x: right.x + 1, columns: right.columns - 1 };
+        if (side && changes) {
+          drawRightTabs(frame, pane, tab);
+          pane = { ...pane, y: pane.y + 1, rows: pane.rows - 1 };
+        }
+        if (tab === "subagent" && side) drawSubagent(frame, pane, side);
+        else drawChanges(frame, pane, thread);
+      } else if (side) {
+        // Too narrow for both: the subagent covers its parent until q closes it.
+        drawThread(frame, mainRect, thread);
+        paint(frame, mainRect, {});
+        drawSubagent(frame, mainRect, side);
       }
     } else if (ui.open?.kind === "thread") {
       pending = [];
@@ -2716,12 +2983,12 @@ export function mountApp<A extends AppHandle>(
     const here = isFocused("transcript") ? "transcript" : "composer";
     switch (direction) {
       case "left":
-        if (isFocused(SIDE_ID)) first("transcript");
+        if (isFocused(SIDE_ID) || isFocused(CHANGES_ID)) first("transcript");
         else if (inMain && !first("sidebar")) tile(-1, 0, here);
         return;
       case "right":
         if (isFocused("sidebar")) first("composer", "transcript");
-        else if (inMain && !first(SIDE_ID)) tile(1, 0, here);
+        else if (inMain && !first(SIDE_ID, CHANGES_ID)) tile(1, 0, here);
         return;
       case "up":
         if (isFocused("composer")) first(CARD_ID, "transcript");
@@ -3403,12 +3670,21 @@ export function mountApp<A extends AppHandle>(
                 ]
               : isFocused(SIDE_ID)
                 ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
-                : isFocused("transcript")
-                  ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
-                  : [
+                : isFocused(CHANGES_ID)
+                  ? [
+                      ["j/k", "files"],
+                      ["enter", "diff"],
+                      ["h", "thread"],
+                      ["q", "close"],
+                      ...(sideThread() ? ([["[ ]", "subagent"]] as Hint[]) : []),
                       ["space", "leader"],
-                      ["ctrl+p", "palette"],
-                    ];
+                    ]
+                  : isFocused("transcript")
+                    ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
+                    : [
+                        ["space", "leader"],
+                        ["ctrl+p", "palette"],
+                      ];
     drawHints(frame, x, rect.y, columns, hints);
   }
 
