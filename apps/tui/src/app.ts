@@ -79,8 +79,10 @@ import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.t
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
-import { activeOrderKeyAt, activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
-import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
+import {
+  createThreadMovePlanner,
+  type ThreadMoveDestination,
+} from "@t3tools/client-runtime/state/thread-order";
 import { openInEditor } from "./editor.ts";
 import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
@@ -180,6 +182,21 @@ export function startApp(options: AppOptions): Promise<number> {
 
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
+
+const ENTRY_COMMANDS = [
+  "tui.entry.next",
+  "tui.entry.previous",
+  "tui.entry.first",
+  "tui.entry.last",
+  "tui.entry.toggle",
+  "tui.entry.open",
+  "tui.entry.copy",
+  "tui.entry.copyCode",
+  "tui.transcript.halfPageDown",
+  "tui.transcript.halfPageUp",
+  "tui.transcript.pageDown",
+  "tui.transcript.pageUp",
+] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const LAYOUT_LABELS = {
   default: "Sidebar and thread",
@@ -1278,6 +1295,19 @@ export function mountApp<A extends AppHandle>(
     "thread.undo": () => void undo(),
     "tui.draftSettings": projectPicker,
     "tui.settings": settingsPicker,
+    ...Object.fromEntries(
+      ENTRY_COMMANDS.map((command) => [command, () => entryCommand(command)] as const),
+    ),
+    "tui.thread.moveUp": () => void moveThread(-1),
+    "tui.thread.moveDown": () => void moveThread(1),
+    "tui.tile.left": () => moveTile(-1, 0),
+    "tui.tile.right": () => moveTile(1, 0),
+    "tui.tile.up": () => moveTile(0, -1),
+    "tui.tile.down": () => moveTile(0, 1),
+    "tui.tile.zoom": () => {
+      ui.zoomed = !ui.zoomed;
+    },
+    "tui.tile.close": closeTile,
   };
 
   function runCommand(command: KeybindingCommand) {
@@ -1307,6 +1337,8 @@ export function mountApp<A extends AppHandle>(
       sidebarFocus: isFocused("sidebar"),
       vimNormal: vimNormal(),
       vimInsert: settings.vim && isFocused("composer") && ui.vim.mode === "insert",
+      tiles: settings.layout === "tiles",
+      vim: settings.vim,
     };
   }
 
@@ -1404,60 +1436,92 @@ export function mountApp<A extends AppHandle>(
   }
 
   /**
-   * Moves the highlighted thread one place in Pinned or Active, past a whole group as one block,
-   * or within its own group. It writes only the moved thread's order key, between its new
-   * neighbors', as web's drag does.
+   * Moves the highlighted thread one place in Pinned or Active with the shared move planner, as
+   * mobile's Move up and Move down do. At a group's edge it leaves the group; reaching a group
+   * from outside, it joins it at the near end.
    */
   async function moveThread(direction: -1 | 1) {
-    const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
-    const row = sidebarRows[at];
+    const row = sidebarRows.find((each) => each.key === ui.sidebarKey);
     if (row?.kind !== "thread" || (row.section !== "pinned" && row.section !== "active")) {
       notice("Alt+↑/↓ moves threads in Pinned and Active.");
       return;
     }
-    const pinned = row.section === "pinned";
-    const orderKey = (thread: EnvironmentThreadShell) =>
-      pinned ? (thread.pinOrderKey ?? null) : activeThreadSortKey(thread);
-    // Blocks to step over: the group's members inside a group, else threads and whole groups.
-    const inGroup = row.depth > 0 && row.shell.group != null;
-    const blocks: EnvironmentThreadShell[][] = [];
-    for (let index = 0; index < sidebarRows.length; index++) {
-      const candidate = sidebarRows[index]!;
-      if (candidate.kind === "group") {
-        if (inGroup || !candidate.key.startsWith(`group:${row.section}:`)) continue;
-        blocks.push([...candidate.threads]);
-      } else if (candidate.kind === "thread" && candidate.section === row.section) {
-        const memberOf = candidate.shell.group?.id ?? null;
-        if (inGroup ? memberOf === row.shell.group!.id : candidate.depth === 0 && memberOf === null)
-          blocks.push([candidate.shell]);
+    const section = row.section;
+    const moved = row.shell;
+    const id = (thread: EnvironmentThreadShell) => `${thread.environmentId}:${thread.id}`;
+    // The section as listed: each group's members together, at the group's place.
+    const ordered: EnvironmentThreadShell[] = [];
+    for (const each of sidebarRows) {
+      if (each.kind === "group" && each.key.startsWith(`group:${section}:`))
+        ordered.push(...each.threads);
+      else if (
+        each.kind === "thread" &&
+        each.section === section &&
+        each.depth === 0 &&
+        each.shell.group == null
+      )
+        ordered.push(each.shell);
+    }
+    const at = ordered.indexOf(moved);
+    const neighbor = ordered[at + direction];
+    const group = moved.group ?? null;
+    const sameGroup = (thread: EnvironmentThreadShell | undefined) =>
+      thread?.group != null && thread.group.id === group?.id;
+    // A group change first; then where in the list, planned as if it had already happened.
+    let joins: ThreadGroup | null | undefined;
+    let destination: ThreadMoveDestination = direction < 0 ? "up" : "down";
+    let planned = ordered;
+    if (group && !sameGroup(neighbor)) {
+      joins = null;
+      const members = ordered.filter((thread) => thread !== moved && sameGroup(thread));
+      const first = members[0];
+      const last = members[members.length - 1];
+      if (first && last) {
+        // Out of the group, its own key may sort it on either side: plan from the far side.
+        const rest = ordered.filter((thread) => thread !== moved);
+        const far = direction < 0 ? rest.indexOf(last) + 1 : rest.indexOf(first);
+        planned = [...rest.slice(0, far), moved, ...rest.slice(far)];
+        const edge = direction < 0 ? first : last;
+        destination = { targetId: id(edge), placement: direction < 0 ? "before" : "after" };
       }
-    }
-    const from = blocks.findIndex((block) => block.length === 1 && block[0] === row.shell);
-    const to = from + direction;
-    if (from === -1 || to < 0 || to >= blocks.length) return;
-    // Keys run top to bottom; the thread goes between the block it passes and the one beyond.
-    const above = direction < 0 ? blocks[to - 1] : blocks[to];
-    const below = direction < 0 ? blocks[to] : blocks[to + 1];
-    let lower = above ? orderKey(above[above.length - 1]!) : null;
-    const upper = below ? orderKey(below[0]!) : null;
-    if ((above && lower === null) || (below && upper === null)) {
-      notice("That thread can't move there yet: a neighbor has no order.");
-      return;
-    }
-    // As web does: room is left above the first Active thread for threads that come back.
-    if (!above && !pinned) {
-      const top = activeOrderKeyAt(Date.now());
-      if (upper === null || top < upper) lower = top;
-    }
-    const next = pinOrderKeyBetween(lower, upper);
-    if (next === null) {
+    } else if (!group && neighbor?.group) {
+      joins = neighbor.group;
+      destination = { targetId: id(neighbor), placement: direction < 0 ? "after" : "before" };
+    } else if (!neighbor) return;
+    const after = (thread: EnvironmentThreadShell) =>
+      thread === moved && joins !== undefined ? { ...thread, group: joins ?? undefined } : thread;
+    const assignments = createThreadMovePlanner({
+      ordered: planned.map(after),
+      allThreads: threads.map(after),
+      section,
+      reorderableEnvironmentIds: connectedEnvironments,
+    })(id(moved), destination);
+    if (joins !== undefined) {
+      const changed = await command(threadEnvironment.setGroup, moved, {
+        group: joins,
+        expectedGroup: group,
+      });
+      if (changed._tag !== "Success") {
+        notice("Moving the thread failed.");
+        return;
+      }
+    } else if (assignments === null) {
       notice("There's no room to move it there.");
       return;
     }
-    const result = pinned
-      ? await command(threadEnvironment.reorderPin, row.shell, { orderKey: next })
-      : await command(threadEnvironment.reorderActive, row.shell, { orderKey: next });
-    if (result._tag !== "Success") notice("Moving the thread failed.");
+    const byId = new Map(threads.map((thread) => [id(thread), thread]));
+    for (const { id: target, orderKey } of assignments ?? []) {
+      const thread = byId.get(target);
+      if (!thread) continue;
+      const result =
+        section === "pinned"
+          ? await command(threadEnvironment.reorderPin, thread, { orderKey })
+          : await command(threadEnvironment.reorderActive, thread, { orderKey });
+      if (result._tag !== "Success") {
+        notice("Moving the thread failed.");
+        return;
+      }
+    }
   }
 
   function sidebarKeys(key: Key): boolean {
@@ -1484,8 +1548,6 @@ export function mountApp<A extends AppHandle>(
       else if (row.kind === "queued") app!.focus("transcript");
       else if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
       else ui.collapsed.add(row.key);
-    } else if (matchesShortcut(key, "alt+up") || matchesShortcut(key, "alt+down")) {
-      void moveThread(matchesShortcut(key, "alt+up") ? -1 : 1);
     } else if (ch === "x") {
       const row = sidebarRows[at];
       if (row?.kind !== "thread") return false;
@@ -1501,72 +1563,11 @@ export function mountApp<A extends AppHandle>(
     return true;
   }
 
-  function transcriptKeys(
-    key: Key,
-    thread: EnvironmentThreadShell,
-    entryCount: number,
-    view: TranscriptView,
-  ): boolean {
+  /** The focus keys a transcript keeps; its entry cursor is in the keymap, as `tui.entry.*`. */
+  function transcriptKeys(key: Key, thread: EnvironmentThreadShell): boolean {
     const isSide = ui.side !== null && keyOf(thread) === threadKey(ui.side);
-    const feedKey = keyOf(thread);
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
-    const cursor = ui.feedCursor.get(feedKey) ?? entryCount - 1;
-    const move = (to: number) => {
-      ui.freeScroll.delete(feedKey);
-      ui.feedCursor.set(feedKey, Math.max(0, Math.min(entryCount - 1, to)));
-    };
-    const entries = registry.get(feedAtom(refOf(thread))).entries;
-    if (matchesShortcut(key, "down") || ch === "j") move(cursor + 1);
-    else if (matchesShortcut(key, "up") || ch === "k") move(cursor - 1);
-    else if (matchesShortcut(key, "ctrl+d")) scrollTranscript(feedKey, view, view.rows >> 1);
-    else if (matchesShortcut(key, "ctrl+u")) scrollTranscript(feedKey, view, -(view.rows >> 1));
-    else if (matchesShortcut(key, "pagedown")) scrollTranscript(feedKey, view, view.rows - 1);
-    else if (matchesShortcut(key, "pageup")) scrollTranscript(feedKey, view, -(view.rows - 1));
-    else if (ch === "g") move(0);
-    else if (ch === "G") move(entryCount - 1);
-    else if (matchesShortcut(key, "enter")) {
-      const entry = entries[cursor];
-      if (!entry || !entryToggles(entry)) return false;
-      if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
-      else ui.expanded.add(entry.id);
-    } else if (ch === "o") {
-      const entry = entries[cursor];
-      if (!entry || !entryPages(entry)) return false;
-      ui.pager = openPager(pagerTitle(entry), entryCopyText(entry), (frame, columns) =>
-        entryPagerLines(frame, entry, columns),
-      );
-    } else if (ch === "c") {
-      const entry = entries[cursor];
-      const blocks = entry ? codeBlocks(entry) : [];
-      const copy = (code: string) => {
-        app!.frame.copy(code);
-        notice("Copied the code block.");
-      };
-      if (blocks.length === 0) notice("No code blocks in this entry.");
-      else if (blocks.length === 1) copy(blocks[0]!.code);
-      else
-        ui.picker = openPicker(
-          "Copy a code block",
-          blocks.map((block, index) => {
-            const lines = block.code.split("\n");
-            return {
-              value: String(index),
-              label: lines.find((line) => line.trim())?.trim() ?? "(empty)",
-              detail: [block.language, `${lines.length} line${lines.length === 1 ? "" : "s"}`]
-                .filter(Boolean)
-                .join(" · "),
-            };
-          }),
-          (value) => copy(blocks[Number(value)]!.code),
-        );
-    } else if (ch === "y") {
-      const entry = entries[cursor];
-      const copied = entry ? entryCopyText(entry) : "";
-      if (copied) {
-        app!.frame.copy(copied);
-        notice("Copied.");
-      }
-    } else if (isSide) {
+    if (isSide) {
       if (ch === "q") {
         ui.side = null;
         app!.focus("transcript");
@@ -1580,6 +1581,89 @@ export function mountApp<A extends AppHandle>(
     else return false;
     redraw();
     return true;
+  }
+
+  /** Each transcript drawn last frame, by its pane id: what the entry commands act on. */
+  const transcripts = new Map<
+    string,
+    { thread: EnvironmentThreadShell; count: number; view: TranscriptView }
+  >();
+
+  function entryCommand(command: KeybindingCommand) {
+    const pane = isFocused(SIDE_ID) ? transcripts.get(SIDE_ID) : transcripts.get("transcript");
+    if (!pane) return;
+    const { thread, count, view } = pane;
+    const feedKey = keyOf(thread);
+    const cursor = ui.feedCursor.get(feedKey) ?? count - 1;
+    const move = (to: number) => {
+      ui.freeScroll.delete(feedKey);
+      ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, to)));
+    };
+    const entry = registry.get(feedAtom(refOf(thread))).entries[cursor];
+    switch (command) {
+      case "tui.entry.next":
+        return move(cursor + 1);
+      case "tui.entry.previous":
+        return move(cursor - 1);
+      case "tui.entry.first":
+        return move(0);
+      case "tui.entry.last":
+        return move(count - 1);
+      case "tui.transcript.halfPageDown":
+        return scrollTranscript(feedKey, view, view.rows >> 1);
+      case "tui.transcript.halfPageUp":
+        return scrollTranscript(feedKey, view, -(view.rows >> 1));
+      case "tui.transcript.pageDown":
+        return scrollTranscript(feedKey, view, view.rows - 1);
+      case "tui.transcript.pageUp":
+        return scrollTranscript(feedKey, view, -(view.rows - 1));
+      case "tui.entry.toggle":
+        if (!entry || !entryToggles(entry)) return;
+        if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
+        else ui.expanded.add(entry.id);
+        return;
+      case "tui.entry.open":
+        if (!entry || !entryPages(entry)) return;
+        ui.pager = openPager(pagerTitle(entry), entryCopyText(entry), (frame, columns) =>
+          entryPagerLines(frame, entry, columns),
+        );
+        return;
+      case "tui.entry.copy": {
+        const copied = entry ? entryCopyText(entry) : "";
+        if (copied) {
+          app!.frame.copy(copied);
+          notice("Copied.");
+        }
+        return;
+      }
+      case "tui.entry.copyCode":
+        return copyCode(entry);
+    }
+  }
+
+  function copyCode(entry: ThreadFeedEntry | undefined) {
+    const blocks = entry ? codeBlocks(entry) : [];
+    const copy = (code: string) => {
+      app!.frame.copy(code);
+      notice("Copied the code block.");
+    };
+    if (blocks.length === 0) notice("No code blocks in this entry.");
+    else if (blocks.length === 1) copy(blocks[0]!.code);
+    else
+      ui.picker = openPicker(
+        "Copy a code block",
+        blocks.map((block, index) => {
+          const lines = block.code.split("\n");
+          return {
+            value: String(index),
+            label: lines.find((line) => line.trim())?.trim() ?? "(empty)",
+            detail: [block.language, `${lines.length} line${lines.length === 1 ? "" : "s"}`]
+              .filter(Boolean)
+              .join(" · "),
+          };
+        }),
+        (value) => copy(blocks[Number(value)]!.code),
+      );
   }
 
   function pagerTitle(entry: ThreadFeedEntry) {
@@ -1712,13 +1796,14 @@ export function mountApp<A extends AppHandle>(
       lines: layout.lines.length + shift,
       starts: layout.starts.map((start) => start + shift),
     };
+    transcripts.set(id, { thread, count, view });
     pane(
       frame,
       rect,
       {
         id,
         tabIndex,
-        keys: (key) => transcriptKeys(key, thread, count, view),
+        keys: (key) => transcriptKeys(key, thread),
         wheel: (key) => {
           scrollTranscript(feedKey, view, key.mouse?.action === "scroll-up" ? -3 : 3);
           redraw();
@@ -1951,46 +2036,40 @@ export function mountApp<A extends AppHandle>(
   }
 
   /** Alt+1–9 picks a tab or tile; in Tiles, Alt+arrows or Alt+h/j/k/l move, Alt+z zooms, Alt+x closes. */
+  /** Alt+1–9 pick a tab or tile; in Tiles, vim's normal mode takes 1–4 without Alt. */
   function layoutKeys(key: Key): boolean {
-    if (settings.layout === "default" || !key.alt || key.ctrl) return false;
+    if (settings.layout === "default" || key.ctrl || key.name !== "char") return false;
     const tiles = settings.layout === "tiles" && !ui.zoomed;
-    const list = tiles ? tileThreads() : tabThreads();
-    const digit = key.name === "char" ? Number.parseInt(key.text, 10) : Number.NaN;
-    if (digit >= 1 && digit <= 9) {
-      const thread = list[digit - 1];
-      if (thread) show(thread);
-      return true;
-    }
-    if (settings.layout !== "tiles") return false;
-    if (key.base === "z") {
-      ui.zoomed = !ui.zoomed;
-      return true;
-    }
-    const open = openThread();
-    if (key.base === "x" && open) {
-      ui.closedTiles.add(keyOf(open));
-      const next = tabThreads()[0];
-      if (next) show(next);
-      notice("Tile closed · the palette's Reopen closed tiles brings it back.");
-      return true;
-    }
-    if (!tiles || !open) return false;
-    const at = list.indexOf(open);
-    const moves: Record<string, number> = {
-      left: -1,
-      h: -1,
-      right: 1,
-      l: 1,
-      up: -2,
-      k: -2,
-      down: 2,
-      j: 2,
-    };
-    const by = moves[key.base];
-    if (by === undefined) return false;
-    const target = list[at + by];
-    if (target) show(target);
+    const bare =
+      tiles && settings.vim && !key.alt && (isFocused("transcript") || isFocused(SIDE_ID));
+    if (!key.alt && !bare) return false;
+    const digit = Number.parseInt(key.text, 10);
+    if (!(digit >= 1 && digit <= (bare ? 4 : 9))) return false;
+    const thread = (tiles ? tileThreads() : tabThreads())[digit - 1];
+    if (thread) show(thread);
     return true;
+  }
+
+  /** The tile beside the open one in the 2×2 grid. */
+  function moveTile(across: -1 | 0 | 1, down: -1 | 0 | 1) {
+    const open = openThread();
+    if (settings.layout !== "tiles" || ui.zoomed || !open) return;
+    const list = tileThreads();
+    const at = list.indexOf(open);
+    if (at < 0) return;
+    const column = (at % 2) + across;
+    if (column < 0 || column > 1) return;
+    const target = list[at + across + down * 2];
+    if (target) show(target);
+  }
+
+  function closeTile() {
+    const open = openThread();
+    if (!open) return;
+    ui.closedTiles.add(keyOf(open));
+    const next = tabThreads()[0];
+    if (next) show(next);
+    notice("Tile closed · the palette's Reopen closed tiles brings it back.");
   }
 
   function loadOlder(thread: EnvironmentThreadShell) {
@@ -2539,6 +2618,21 @@ export function mountApp<A extends AppHandle>(
       text(frame, x, rect.y, truncate(`› ${ui.notice}`, columns), frame.theme.info);
       return;
     }
+    const context = keyContext();
+    const bound = (...commands: KeybindingCommand[]) =>
+      commands.map((command) => keymap().label(command, context) ?? "–").join("/");
+    const entryHints: Hint[] = [
+      [bound("tui.entry.next", "tui.entry.previous"), "entries"],
+      [bound("tui.entry.toggle"), "expand"],
+      [bound("tui.entry.open"), "open"],
+      [bound("tui.entry.copy"), "copy"],
+      [bound("tui.entry.copyCode"), "code"],
+      [bound("tui.transcript.halfPageDown", "tui.transcript.halfPageUp"), "page"],
+    ];
+    const sideHint: Hint =
+      settings.layout !== "tiles"
+        ? ["h", "sidebar"]
+        : [settings.vim ? "hjkl 1–4" : "alt+hjkl", "tiles"];
     const hints: ReadonlyArray<Hint> = vimNormal()
       ? [
           ["i/a", "insert"],
@@ -2581,26 +2675,9 @@ export function mountApp<A extends AppHandle>(
                   ["ctrl+p", "palette"],
                 ]
               : isFocused(SIDE_ID)
-                ? [
-                    ["j/k", "entries"],
-                    ["enter", "expand"],
-                    ["o", "open"],
-                    ["y", "copy"],
-                    ["h", "parent"],
-                    ["q", "close"],
-                  ]
+                ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
                 : isFocused("transcript")
-                  ? [
-                      ["j/k", "entries"],
-                      ["enter", "expand"],
-                      ["o", "open"],
-                      ["y", "copy"],
-                      ["c", "code"],
-                      ["ctrl+d/u", "page"],
-                      ["h", "sidebar"],
-                      ["space", "leader"],
-                      ["i", "compose"],
-                    ]
+                  ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
                   : [
                       ["space", "leader"],
                       ["ctrl+p", "palette"],

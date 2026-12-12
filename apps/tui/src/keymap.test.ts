@@ -19,20 +19,18 @@ const key = (text: string, modifiers: Partial<Pick<Key, "ctrl" | "alt" | "shift"
   ...modifiers,
 });
 
-const composer = {
-  composerFocus: true,
+const nowhere = {
+  composerFocus: false,
   transcriptFocus: false,
   sidebarFocus: false,
   vimNormal: false,
   vimInsert: false,
+  tiles: false,
+  vim: false,
 };
-const sidebar = {
-  composerFocus: false,
-  transcriptFocus: false,
-  sidebarFocus: true,
-  vimNormal: false,
-  vimInsert: false,
-};
+const composer = { ...nowhere, composerFocus: true };
+const sidebar = { ...nowhere, sidebarFocus: true };
+const transcript = { ...nowhere, transcriptFocus: true };
 
 /** Presses keys in order and returns the last outcome. */
 function press(keymap: ReturnType<typeof createKeymap>, context: typeof composer, keys: Key[]) {
@@ -76,5 +74,24 @@ describe("keymap", () => {
       command: "thread.pin",
     });
     expect(press(keymap, composer, [key("b", { ctrl: true })])).toEqual({ kind: "none" });
+  });
+
+  it("the entry cursor rebinds, and vim in Tiles takes h/j/k/l for tiles", () => {
+    const keymap = createKeymap(
+      compileResolvedKeybindingsConfig([
+        { key: "n", command: "tui.entry.next", when: "tui && transcriptFocus" },
+      ]),
+    );
+    const run = (command: string) => ({ kind: "run", command });
+    expect(press(keymap, transcript, [key("n")])).toEqual(run("tui.entry.next"));
+    expect(press(keymap, transcript, [key("j")])).toEqual(run("tui.entry.next"));
+    expect(press(keymap, transcript, [key("G")])).toEqual(run("tui.entry.last"));
+    expect(keymap.label("tui.entry.next", transcript)).toBe("n");
+    const tiles = { ...transcript, tiles: true, vim: true };
+    expect(press(keymap, tiles, [key("j")])).toEqual(run("tui.tile.down"));
+    expect(keymap.label("tui.entry.previous", tiles)).toBe("↑");
+    expect(press(keymap, { ...tiles, vim: false }, [key("j", { alt: true })])).toEqual(
+      run("tui.tile.down"),
+    );
   });
 });

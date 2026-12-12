@@ -1,6 +1,7 @@
 import {
   drawBox,
   type Frame,
+  paint,
   type Rect,
   type StyleInput,
   surfaceOf,
@@ -24,6 +25,8 @@ export function drawHints(
   /** What the row is drawn on, such as a dialog's surface. */
   on: StyleInput = {},
 ) {
+  // The gaps too: over a dialog, what's underneath would show through them.
+  paint(frame, { x, y, columns, rows: 1 }, on);
   let at = x;
   for (const [key, label] of hints) {
     const width = widthOf(key) + 1 + widthOf(label);

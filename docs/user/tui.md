@@ -17,7 +17,7 @@ Threads you start while the server is away are kept and sent once it is back. A 
 - **Tab** moves between the sidebar, the transcript, and the message box. **Esc** steps back out.
 - In the sidebar and transcript, `j`/`k` move, `Enter` opens or expands, and `i` goes to the message box.
 - In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, and **Ctrl+D**/**Ctrl+U** scroll half a page.
-- **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**.
+- **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**. Moving it onto a group adds it to the group; moving it past the group's first or last thread takes it out.
 
 ## Layouts
 
@@ -25,7 +25,7 @@ Choose one in **Settings…** or with **Layout…** in the palette:
 
 - **Default**: the sidebar beside one thread.
 - **Focus**: one thread with tabs across the top. **Alt+1**–**9** switch tabs.
-- **Tiles**: up to four threads side by side, for terminals at least 100 columns wide. **Alt+arrows** or **Alt+h/j/k/l** move between tiles, **Alt+z** zooms one, and **Alt+x** closes one (**Reopen closed tiles** in the palette brings them back).
+- **Tiles**: up to four threads side by side, for terminals at least 100 columns wide. **Alt+arrows** or **Alt+h/j/k/l** move between tiles, **Alt+z** zooms one, and **Alt+x** closes one (**Reopen closed tiles** in the palette brings them back). With Vim mode on, the same keys work without Alt outside the message box, and `1`–`4` jump to a tile; **↑**/**↓** then move through the transcript.
 
 ## Settings
 
@@ -40,6 +40,8 @@ The terminal app reads the server's `keybindings.json` (see [Keybindings](./keyb
 ```json
 { "key": "ctrl+n", "command": "chat.new", "when": "tui" }
 ```
+
+Transcript and tile keys can be rebound too: their commands start with `tui.entry.`, `tui.transcript.`, and `tui.tile.` (for example `tui.entry.next`), and `when` can use `transcriptFocus`, `sidebarFocus`, `tiles`, and `vim`.
 
 **Edit keybindings** in the palette opens the file in `$VISUAL` or `$EDITOR` when the server runs on this machine; saved changes apply right away.
 

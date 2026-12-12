@@ -14,6 +14,17 @@ import {
 } from "@t3tools/shared/keybindings";
 import type { Key } from "tui";
 
+function entry(key: string, command: KeybindingCommand): KeybindingRule {
+  return { key, command, when: "tui && transcriptFocus" };
+}
+
+function tile(arrow: string, letter: string, command: KeybindingCommand): KeybindingRule[] {
+  return [
+    { key: `alt+${arrow}`, command, when: "tui && tiles" },
+    { key: `alt+${letter}`, command, when: "tui && tiles" },
+  ];
+}
+
 /** The TUI's own bindings, in `keybindings.json`'s format: a rule there with `tui` overrides them. */
 export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "ctrl+space", command: "leader", when: "tui" },
@@ -35,6 +46,35 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: ["leader", "u"], command: "thread.undo", when: "tui" },
   { key: ["leader", "o"], command: "tui.draftSettings", when: "tui" },
   { key: ["leader", "enter"], command: "composer.sendAndNewThread", when: "tui" },
+  // The transcript's entry cursor.
+  ...(["j", "down"] as const).map((key) => entry(key, "tui.entry.next")),
+  ...(["k", "up"] as const).map((key) => entry(key, "tui.entry.previous")),
+  entry("g", "tui.entry.first"),
+  entry("shift+g", "tui.entry.last"),
+  entry("enter", "tui.entry.toggle"),
+  entry("o", "tui.entry.open"),
+  entry("y", "tui.entry.copy"),
+  entry("c", "tui.entry.copyCode"),
+  entry("ctrl+d", "tui.transcript.halfPageDown"),
+  entry("ctrl+u", "tui.transcript.halfPageUp"),
+  entry("pagedown", "tui.transcript.pageDown"),
+  entry("pageup", "tui.transcript.pageUp"),
+  { key: "alt+up", command: "tui.thread.moveUp", when: "tui && sidebarFocus" },
+  { key: "alt+down", command: "tui.thread.moveDown", when: "tui && sidebarFocus" },
+  ...tile("left", "h", "tui.tile.left"),
+  ...tile("right", "l", "tui.tile.right"),
+  ...tile("up", "k", "tui.tile.up"),
+  ...tile("down", "j", "tui.tile.down"),
+  { key: "alt+z", command: "tui.tile.zoom", when: "tui && tiles" },
+  { key: "alt+x", command: "tui.tile.close", when: "tui && tiles" },
+  // Vim's normal mode in Tiles: the tile keys need no Alt, over the entry cursor's j/k.
+  ...(["h", "j", "k", "l"] as const).map((key) => ({
+    key,
+    command: `tui.tile.${({ h: "left", j: "down", k: "up", l: "right" } as const)[key]}` as const,
+    when: "tui && tiles && vim && transcriptFocus",
+  })),
+  { key: "z", command: "tui.tile.zoom", when: "tui && tiles && vim && transcriptFocus" },
+  { key: "x", command: "tui.tile.close", when: "tui && tiles && vim && transcriptFocus" },
 ];
 
 /** What the leader bar calls each command. */
@@ -82,6 +122,10 @@ export interface KeyContext {
   readonly sidebarFocus: boolean;
   readonly vimNormal: boolean;
   readonly vimInsert: boolean;
+  /** The Tiles layout is on, zoomed or not. */
+  readonly tiles: boolean;
+  /** The Vim mode setting is on. */
+  readonly vim: boolean;
 }
 
 const mentionsTui = (node: KeybindingWhenNode | undefined): boolean => {
@@ -129,6 +173,8 @@ export function keyMatches(key: Key, shortcut: KeybindingShortcut): boolean {
   return shifted === shortcut.shiftKey;
 }
 
+const ARROW_GLYPHS: Record<string, string> = { up: "↑", down: "↓", left: "←", right: "→" };
+
 export function shortcutLabel(shortcut: KeybindingShortcut): string {
   const parts = [
     ...(shortcut.ctrlKey || shortcut.modKey ? ["ctrl"] : []),
@@ -140,7 +186,7 @@ export function shortcutLabel(shortcut: KeybindingShortcut): string {
       ? "space"
       : shortcut.shiftKey && shortcut.key.length === 1
         ? shortcut.key.toUpperCase()
-        : shortcut.key;
+        : (ARROW_GLYPHS[shortcut.key] ?? shortcut.key);
   return [...parts, key].join("+");
 }
 
@@ -195,6 +241,25 @@ export function createKeymap(server: ResolvedKeybindingsConfig | null) {
       if (chord) return { kind: "run", command: chord.command };
       if (started.kind === "completed") return { kind: "run", command: started.candidate.command };
       return { kind: "none" };
+    },
+    /** The key a command is on where the focus is, for hints; null when it has none. */
+    label(command: KeybindingCommand, context: KeyContext): string | null {
+      const chords = active(context).applies.filter(isKeybindingChordRule);
+      // A key a later rule gives another command isn't this one's any more.
+      const on = chords.filter(
+        (each, index) =>
+          each.command === command &&
+          !chords
+            .slice(index + 1)
+            .some(
+              (later) =>
+                later.command !== command &&
+                shortcutLabel(later.shortcut) === shortcutLabel(each.shortcut),
+            ),
+      );
+      // The user's own binding, else the first default: j before ↓.
+      const rule = on.findLast((each) => !DEFAULTS.includes(each)) ?? on[0];
+      return rule && isKeybindingChordRule(rule) ? shortcutLabel(rule.shortcut) : null;
     },
     /** The next key of an armed sequence; `pressed` steps are already matched. */
     continue(key: Key, candidates: ReadonlyArray<Candidate>, pressed: number): KeyOutcome {
