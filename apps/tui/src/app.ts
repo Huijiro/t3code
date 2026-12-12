@@ -172,6 +172,8 @@ export interface AppHandle {
 }
 
 export function startApp(options: AppOptions): Promise<number> {
+  // A name of its own, so tmux pane-switching bindings (vim-tmux-navigator) can pass keys through.
+  process.title = "t3-tui";
   const registry = AtomRegistry.make();
   const notifier = createNotifier();
   const { app, dispose } = mountApp({ ...options, notifier }, registry, runApp);

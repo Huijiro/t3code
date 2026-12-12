@@ -59,3 +59,9 @@ set -g allow-passthrough on
 set -g extended-keys on
 set -g extended-keys-format csi-u
 ```
+
+If you use vim-tmux-navigator, its Ctrl+H/J/K/L switch tmux panes before the app sees them. Add the app's process name, `t3-tui`, to its pattern:
+
+```
+set -g @vim_navigator_pattern '(\S+/)?g?\.?(view|l?n?vim?x?|fzf|t3-tui)(diff)?(-wrapped)?'
+```
