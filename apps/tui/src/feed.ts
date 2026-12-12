@@ -1,4 +1,5 @@
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
+import { autolinkMarkdown, linkedLine } from "./links.ts";
 import { createMarkdown, type Frame, type Line, surfaceOf, truncate, widthOf, wrap } from "tui";
 
 /** Inline detail stops here; the rest waits for the pager. */
@@ -40,13 +41,14 @@ export function entryPagerLines(frame: Frame, entry: ThreadFeedEntry, columns: n
   const style = frame.styles.style.bind(frame.styles);
   const muted = style(frame.theme.muted);
   if (entry.type === "message") {
-    return createMarkdown(frame.styles, frame.theme).lines(entry.message.text, columns);
+    return createMarkdown(frame.styles, frame.theme).lines(
+      autolinkMarkdown(entry.message.text),
+      columns,
+    );
   }
   if (entry.type !== "activity-group") {
     return wrap(entryCopyText(entry), columns).map((line) => [{ text: line, style: muted }]);
   }
-  const failed = style(frame.theme.destructive);
-  const added = style(frame.theme.success);
   const lines: Line[] = [];
   for (const activity of entry.activities) {
     if (lines.length > 0) lines.push([]);
@@ -57,8 +59,12 @@ export function entryPagerLines(frame: Frame, entry: ThreadFeedEntry, columns: n
       lines.push([{ text: line, style: summary }]);
     for (const raw of (activity.detail ?? "").split("\n")) {
       if (activity.detail == null) break;
-      const tone = raw.startsWith("+") ? added : raw.startsWith("-") ? failed : muted;
-      for (const line of wrap(raw, columns)) lines.push([{ text: line, style: tone }]);
+      const tone = raw.startsWith("+")
+        ? frame.theme.success
+        : raw.startsWith("-")
+          ? frame.theme.destructive
+          : frame.theme.muted;
+      for (const line of wrap(raw, columns)) lines.push(linkedLine(line, tone, frame.styles));
       if (raw === "") lines.push([]);
     }
   }
@@ -99,7 +105,7 @@ export function createFeedRenderer() {
                 // A raised block, so your turns stand apart from the agent's text.
                 const raised = surfaceOf(frame.theme, frame.tint);
                 const bar = style({ ...raised, ...frame.theme.primary });
-                const body = style(raised ?? { bold: true });
+                const bodyInput = raised ?? { bold: true };
                 const pad = style(raised ?? {});
                 const width = Math.max(1, columns - 3);
                 const blank = (): Line => [
@@ -110,14 +116,17 @@ export function createFeedRenderer() {
                   ...(raised ? [blank()] : []),
                   ...wrap(text, width).map((line): Line => [
                     { text: "▌ ", style: bar },
-                    { text: line, style: body },
+                    ...linkedLine(line, bodyInput, frame.styles),
                     { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
                   ]),
                   ...(raised ? [blank()] : []),
                   [],
                 ];
               }
-            : () => [...markdown!.lines(text + (streaming ? "▍" : ""), columns), []];
+            : () => [
+                ...markdown!.lines(autolinkMarkdown(text) + (streaming ? "▍" : ""), columns),
+                [],
+              ];
         break;
       }
       case "activity-group": {
@@ -162,11 +171,11 @@ export function createFeedRenderer() {
             const detailLines = detail.split("\n");
             for (const line of detailLines.slice(0, INLINE_DETAIL_LINES)) {
               const tone = line.startsWith("+")
-                ? style(frame.theme.success)
+                ? frame.theme.success
                 : line.startsWith("-")
-                  ? failed
-                  : muted;
-              lines.push([{ text: truncate(`  ${line}`, columns), style: tone }]);
+                  ? frame.theme.destructive
+                  : frame.theme.muted;
+              lines.push(linkedLine(truncate(`  ${line}`, columns), tone, frame.styles));
             }
             if (detailLines.length > INLINE_DETAIL_LINES) {
               lines.push([
