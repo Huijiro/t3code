@@ -1,0 +1,55 @@
+# Terminal app (`t3 tui`)
+
+`t3 tui` opens T3 Code in your terminal: the same threads, projects, and servers as the desktop and web apps, driven from the keyboard. It is experimental.
+
+## Start
+
+Run `t3 tui`. With a T3 Code server running on this machine (the desktop app or `t3 serve`), it connects to it. With none running, it waits and connects as soon as one starts, so you can open the terminal app first.
+
+To use a server on another machine, run `t3 pair` there and start the terminal app with `t3 tui --pair <url>`, or paste the URL when it asks for one.
+
+Threads you start while the server is away are kept and sent once it is back. A thread the server refuses stays in the sidebar so you can edit, retry, or discard it.
+
+## Find your way around
+
+- **Ctrl+Space** is the leader key: press it, then the letter shown at the bottom of the screen (for example `m` for the model, `r` for the permission mode, `c` for a new thread). Outside the message box, **Space** works too.
+- **Ctrl+P** opens the command palette, which lists every action, including **Settings…**.
+- **Tab** moves between the sidebar, the transcript, and the message box. **Esc** steps back out.
+- In the sidebar and transcript, `j`/`k` move, `Enter` opens or expands, and `i` goes to the message box.
+- In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, and **Ctrl+D**/**Ctrl+U** scroll half a page.
+- **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**.
+
+## Layouts
+
+Choose one in **Settings…** or with **Layout…** in the palette:
+
+- **Default**: the sidebar beside one thread.
+- **Focus**: one thread with tabs across the top. **Alt+1**–**9** switch tabs.
+- **Tiles**: up to four threads side by side, for terminals at least 100 columns wide. **Alt+arrows** or **Alt+h/j/k/l** move between tiles, **Alt+z** zooms one, and **Alt+x** closes one (**Reopen closed tiles** in the palette brings them back).
+
+## Settings
+
+**Settings…** in the palette changes the layout, Nerd Font icons or plain characters, mouse support (from the next launch), desktop notifications, and **Vim mode**.
+
+With Vim mode on, **Esc** in the message box switches to normal mode: `h`/`j`/`k`/`l`, `w`, `b`, `0`, and `$` move; `x`, `dd`, `dw`, `cw`, `D`, and `C` delete; `i`, `a`, `I`, `A`, and `o` go back to typing. **Space** starts the leader in normal mode, and **Esc** again leaves the message box.
+
+## Keybindings
+
+The terminal app reads the server's `keybindings.json` (see [Keybindings](./keybindings.md)). Only rules whose `when` mentions `tui` apply, so web and desktop shortcuts never change it. For example, to start a new thread with **Ctrl+N**:
+
+```json
+{ "key": "ctrl+n", "command": "chat.new", "when": "tui" }
+```
+
+**Edit keybindings** in the palette copies the file's path.
+
+## Notifications and tmux
+
+When the terminal is in the background, the app sends a desktop notification when a thread needs you or finishes. This needs a terminal that supports them, such as kitty, foot, WezTerm, Ghostty, or iTerm2.
+
+Inside tmux, add this to `tmux.conf` so notifications and focus changes reach the app:
+
+```
+set -g focus-events on
+set -g allow-passthrough on
+```
