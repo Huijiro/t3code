@@ -48,6 +48,7 @@ import {
   Textarea,
   text,
   truncate,
+  widthOf,
   wrap,
 } from "tui";
 
@@ -166,6 +167,30 @@ export function startApp(options: AppOptions): Promise<number> {
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
 
+interface TranscriptView {
+  readonly rows: number;
+  /** Every line, with the "Loading older…" row when there is one. */
+  readonly lines: number;
+  /** Each entry's first line. */
+  readonly starts: ReadonlyArray<number>;
+}
+
+const LEADER_HINTS: ReadonlyArray<Hint> = [
+  ["a", "answer"],
+  ["c", "new"],
+  ["m", "model"],
+  ["r", "run mode"],
+  ["t", "plan"],
+  ["g", "group"],
+  ["s", "settle"],
+  ["z", "snooze"],
+  ["w", "wake"],
+  ["p", "pin"],
+  ["n", "next"],
+  ["u", "undo"],
+  ["esc", "cancel"],
+];
+
 export function mountApp<A extends AppHandle>(
   options: AppOptions,
   registry: AtomRegistry.AtomRegistry,
@@ -187,6 +212,10 @@ export function mountApp<A extends AppHandle>(
     composer: new Map<string, string>(Object.entries(drafts.loaded.composer)),
     feedCursor: new Map<string, number>(),
     feedOffset: new Map<string, number>(),
+    /** Transcripts scrolled by lines (ctrl+d/u, the wheel): the view stays put, not on the cursor. */
+    freeScroll: new Set<string>(),
+    /** Transcripts focused last frame: leaving one goes back to following its newest output. */
+    transcriptFocus: new Set<string>(),
     expanded: new Set<string>(),
     leader: false,
     notice: "",
@@ -552,6 +581,7 @@ export function mountApp<A extends AppHandle>(
   }
 
   async function send(thread: EnvironmentThreadShell, message: string) {
+    followLatest(keyOf(thread));
     // With an approval waiting, a message denies it and is the feedback, as on mobile.
     const approval = pending.find(
       (request): request is Extract<Pending, { kind: "approval" }> =>
@@ -1254,22 +1284,24 @@ export function mountApp<A extends AppHandle>(
     key: Key,
     thread: EnvironmentThreadShell,
     entryCount: number,
-    pageEntries: number,
+    view: TranscriptView,
   ): boolean {
     const isSide = ui.side !== null && keyOf(thread) === threadKey(ui.side);
     const feedKey = keyOf(thread);
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
     const cursor = ui.feedCursor.get(feedKey) ?? entryCount - 1;
-    const move = (to: number) =>
+    const move = (to: number) => {
+      ui.freeScroll.delete(feedKey);
       ui.feedCursor.set(feedKey, Math.max(0, Math.min(entryCount - 1, to)));
+    };
     const entries = registry.get(feedAtom(refOf(thread))).entries;
     if (matchesShortcut(key, "down") || ch === "j") move(cursor + 1);
     else if (matchesShortcut(key, "up") || ch === "k") move(cursor - 1);
-    else if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "pagedown")) {
-      move(cursor + pageEntries);
-    } else if (matchesShortcut(key, "ctrl+u") || matchesShortcut(key, "pageup")) {
-      move(cursor - pageEntries);
-    } else if (ch === "g") move(0);
+    else if (matchesShortcut(key, "ctrl+d")) scrollTranscript(feedKey, view, view.rows >> 1);
+    else if (matchesShortcut(key, "ctrl+u")) scrollTranscript(feedKey, view, -(view.rows >> 1));
+    else if (matchesShortcut(key, "pagedown")) scrollTranscript(feedKey, view, view.rows - 1);
+    else if (matchesShortcut(key, "pageup")) scrollTranscript(feedKey, view, -(view.rows - 1));
+    else if (ch === "g") move(0);
     else if (ch === "G") move(entryCount - 1);
     else if (matchesShortcut(key, "enter")) {
       const entry = entries[cursor];
@@ -1429,21 +1461,21 @@ export function mountApp<A extends AppHandle>(
     const columns = rect.columns - 2;
     const layout = feeds.layout(frame, feed.entries, columns, ui.expanded, Date.now());
     const count = feed.entries.length;
-    const pageEntries = Math.max(
-      1,
-      Math.floor((count * (rect.rows / Math.max(1, layout.lines.length))) / 2),
-    );
+    const shift = feed.hasOlder ? 1 : 0;
+    const view: TranscriptView = {
+      rows: rect.rows,
+      lines: layout.lines.length + shift,
+      starts: layout.starts.map((start) => start + shift),
+    };
     pane(
       frame,
       rect,
       {
         id,
         tabIndex,
-        keys: (key) => transcriptKeys(key, thread, count, pageEntries),
+        keys: (key) => transcriptKeys(key, thread, count, view),
         wheel: (key) => {
-          const cursor = ui.feedCursor.get(feedKey) ?? count - 1;
-          const up = key.mouse?.action === "scroll-up";
-          ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, cursor + (up ? -1 : 1))));
+          scrollTranscript(feedKey, view, key.mouse?.action === "scroll-up" ? -3 : 3);
           redraw();
           return true;
         },
@@ -1452,7 +1484,6 @@ export function mountApp<A extends AppHandle>(
         const lines = [...layout.lines];
         if (feed.hasOlder)
           lines.unshift([{ text: "Loading older…", style: frame.styles.style(frame.theme.muted) }]);
-        const shift = feed.hasOlder ? 1 : 0;
         if (count === 0) {
           text(
             frame,
@@ -1467,7 +1498,9 @@ export function mountApp<A extends AppHandle>(
           );
           return;
         }
-        const followsCursor = focused || ui.feedCursor.has(feedKey);
+        if (focused) ui.transcriptFocus.add(feedKey);
+        else if (ui.transcriptFocus.delete(feedKey)) followLatest(feedKey);
+        const followsCursor = focused || ui.freeScroll.has(feedKey);
         let offset: number;
         if (!followsCursor) {
           offset = Math.max(0, lines.length - rect.rows);
@@ -1477,15 +1510,17 @@ export function mountApp<A extends AppHandle>(
           const end = (layout.starts[cursor + 1] ?? layout.lines.length) + shift;
           const previous = ui.feedOffset.get(feedKey) ?? Math.max(0, lines.length - rect.rows);
           offset = previous;
-          if (start < offset) offset = start;
-          if (end > offset + rect.rows) offset = Math.min(start, end - rect.rows);
+          if (!ui.freeScroll.has(feedKey)) {
+            if (start < offset) offset = start;
+            if (end > offset + rect.rows) offset = Math.min(start, end - rect.rows);
+          }
           offset = Math.max(0, Math.min(offset, Math.max(0, lines.length - rect.rows)));
           if (focused) {
             for (let y = Math.max(start, offset); y < Math.min(end - 1, offset + rect.rows); y++) {
               text(frame, rect.x, rect.y + y - offset, "▌", frame.theme.primary);
             }
           }
-          if (cursor === 0 && feed.hasOlder) loadOlder(thread);
+          if ((cursor === 0 || offset === 0) && feed.hasOlder) loadOlder(thread);
         }
         ui.feedOffset.set(feedKey, offset);
         drawLines(frame, { ...rect, x: rect.x + 2, columns }, lines, offset);
@@ -1516,6 +1551,31 @@ export function mountApp<A extends AppHandle>(
       frame.theme.muted,
     );
     drawTranscript(frame, { ...rect, y: rect.y + 2, rows: rect.rows - 3 }, thread, SIDE_ID, 3);
+  }
+
+  /**
+   * Scrolls a transcript by lines rather than entries; the cursor follows to the entry at the top.
+   * Reaching the end goes back to following new output.
+   */
+  function followLatest(feedKey: string) {
+    ui.feedCursor.delete(feedKey);
+    ui.freeScroll.delete(feedKey);
+    ui.feedOffset.delete(feedKey);
+  }
+
+  function scrollTranscript(feedKey: string, view: TranscriptView, by: number) {
+    const last = Math.max(0, view.lines - view.rows);
+    const offset = Math.max(0, Math.min(last, (ui.feedOffset.get(feedKey) ?? last) + by));
+    ui.feedOffset.set(feedKey, offset);
+    if (offset === last && by > 0) {
+      ui.freeScroll.delete(feedKey);
+      ui.feedCursor.delete(feedKey);
+      return;
+    }
+    ui.freeScroll.add(feedKey);
+    let entry = 0;
+    while (entry + 1 < view.starts.length && view.starts[entry + 1]! <= offset) entry++;
+    ui.feedCursor.set(feedKey, entry);
   }
 
   function loadOlder(thread: EnvironmentThreadShell) {
@@ -2013,21 +2073,37 @@ export function mountApp<A extends AppHandle>(
     if (ui.leader) {
       const badge = " LEADER ";
       text(frame, x, rect.y, badge, { ...frame.theme.primary, inverse: true });
-      drawHints(frame, x + badge.length + 1, rect.y, columns - badge.length - 1, [
-        ["a", "answer"],
-        ["c", "new"],
-        ["m", "model"],
-        ["r", "run mode"],
-        ["t", "plan"],
-        ["g", "group"],
-        ["s", "settle"],
-        ["z", "snooze"],
-        ["w", "wake"],
-        ["p", "pin"],
-        ["n", "next"],
-        ["u", "undo"],
-        ["esc", "cancel"],
-      ]);
+      const room = columns - badge.length - 1;
+      const width = LEADER_HINTS.reduce(
+        (sum, [k, label]) => sum + widthOf(k) + widthOf(label) + 4,
+        0,
+      );
+      if (width - 3 <= room) {
+        drawHints(frame, x + badge.length + 1, rect.y, room, LEADER_HINTS);
+        return;
+      }
+      // Too narrow for one row: every key in a panel above the footer, as which-key shows them.
+      const cell = Math.max(...LEADER_HINTS.map(([k, label]) => widthOf(k) + widthOf(label) + 4));
+      const perRow = Math.max(1, Math.floor((frame.rect.columns - 4) / cell));
+      const rows = Math.ceil(LEADER_HINTS.length / perRow);
+      const panel = {
+        x: 0,
+        y: rect.y - rows - 2,
+        columns: frame.rect.columns,
+        rows: rows + 2,
+      };
+      paint(frame, panel, surface(frame) ?? {});
+      const inner = drawPanel(frame, panel, { style: frame.theme.muted, title: " leader " });
+      LEADER_HINTS.forEach((hint, index) => {
+        drawHints(
+          frame,
+          inner.x + 1 + (index % perRow) * cell,
+          inner.y + Math.floor(index / perRow),
+          cell,
+          [hint],
+          surface(frame) ?? {},
+        );
+      });
       return;
     }
     if (ui.notice) {
