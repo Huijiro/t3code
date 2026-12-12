@@ -257,6 +257,8 @@ export function startApp(options: AppOptions): Promise<number> {
 
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
+/** A side chat's message box, in the right-hand pane. */
+const SIDE_COMPOSER_ID = "side-composer";
 const CHANGES_ID = "changes";
 
 interface MenuItem {
@@ -388,7 +390,7 @@ export function mountApp<A extends AppHandle>(
     expandedGroups: new Set<string>() as ReadonlySet<string>,
     composerFocused: false,
     /** The composer was focused last frame: focusing it again starts in insert mode. */
-    composerWasFocused: false,
+    lastComposer: null as string | null,
     vim: createVim(),
     noticeAt: 0,
   };
@@ -474,7 +476,8 @@ export function mountApp<A extends AppHandle>(
 
   const parentOf = (thread: EnvironmentThreadShell) => {
     const parentId = thread.lineage.parentThreadId;
-    if (parentId == null || thread.lineage.relationshipToParent !== "subagent") return null;
+    const beside = thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat;
+    if (parentId == null || !beside) return null;
     return (
       threads.find((t) => t.environmentId === thread.environmentId && t.id === parentId) ?? null
     );
@@ -911,14 +914,34 @@ export function mountApp<A extends AppHandle>(
     return null;
   }
 
-  /** The open thread's side chats, or its siblings when a side chat is open. */
-  function openSideChats(): ReadonlyArray<EnvironmentThreadShell> {
+  /** The open thread's side chats, newest first. */
+  function sideChatsOfOpen(): ReadonlyArray<EnvironmentThreadShell> {
     const open = openThread();
     if (!open) return [];
-    const parentId = open.lineage.sideChat ? open.lineage.parentThreadId : open.id;
-    if (parentId == null) return [];
-    return atoms.get(
-      threadShells.sideChatsAtom({ environmentId: open.environmentId, threadId: parentId }),
+    return [...atoms.get(threadShells.sideChatsAtom(refOf(open)))].reverse();
+  }
+
+  /** Opens a side chat beside its thread, as the desktop app's side panel does. */
+  function openSideChat(chat: EnvironmentThreadShell, write: boolean) {
+    ui.side = refOf(chat);
+    ui.rightTab = "subagent";
+    focus(write ? SIDE_COMPOSER_ID : SIDE_ID);
+  }
+
+  function sideChatsPicker() {
+    const thread = openThread();
+    if (!thread) return notice("Open a thread first.");
+    const chats = sideChatsOfOpen();
+    if (chats.length === 0) {
+      return notice("No side chats yet. Send /btw and a question to start one.");
+    }
+    ui.picker = openPicker(
+      "Side chats",
+      chats.map((chat) => ({ value: keyOf(chat), label: chat.title })),
+      (value) => {
+        const chat = chats.find((each) => keyOf(each) === value);
+        if (chat) openSideChat(chat, false);
+      },
     );
   }
 
@@ -994,9 +1017,10 @@ export function mountApp<A extends AppHandle>(
       );
       return restore("The side chat was created, but the question was not sent.");
     }
-    ui.open = { kind: "thread", ref: { environmentId, threadId: targetThreadId } };
-    ui.sidebarKey = threadKey({ environmentId, threadId: targetThreadId });
-    notice("Side chat started. Its parent thread is above it in the sidebar.");
+    ui.side = { environmentId, threadId: targetThreadId };
+    ui.rightTab = "subagent";
+    focus(SIDE_COMPOSER_ID);
+    notice("Side chat started beside the thread. Leader b lists its side chats.");
     redraw();
   }
 
@@ -1959,6 +1983,7 @@ export function mountApp<A extends AppHandle>(
       { value: "draft", label: "Draft settings…", group: "Actions", run: draftSettingsMenu },
       { value: "changes", label: "Show or hide changes", group: "Actions", run: toggleChanges },
       { value: "attach", label: "Attach an image…", group: "Actions", run: attachPicker },
+      { value: "sideChats", label: "Side chats…", group: "Actions", run: sideChatsPicker },
       {
         value: "scm",
         label: "Commit, push or pull request…",
@@ -2113,6 +2138,7 @@ export function mountApp<A extends AppHandle>(
     "tui.threadMenu": threadMenu,
     "tui.changes": toggleChanges,
     "tui.attach": attachPicker,
+    "tui.sideChats": sideChatsPicker,
     "tui.focus.left": () => focusToward("left"),
     "tui.focus.down": () => focusToward("down"),
     "tui.focus.up": () => focusToward("up"),
@@ -2156,16 +2182,17 @@ export function mountApp<A extends AppHandle>(
     return keymapFor.keymap;
   }
 
-  const vimNormal = () => settings.vim && isFocused("composer") && ui.vim.mode === "normal";
+  const inComposer = () => isFocused("composer") || isFocused(SIDE_COMPOSER_ID);
+  const vimNormal = () => settings.vim && inComposer() && ui.vim.mode === "normal";
 
   function keyContext(): KeyContext {
     return {
       // Any text field: space types there instead of starting the leader. Vim's normal mode never types.
-      composerFocus: (isFocused("composer") && !vimNormal()) || isFocused(OTHER_ID),
+      composerFocus: (inComposer() && !vimNormal()) || isFocused(OTHER_ID),
       transcriptFocus: isFocused("transcript") || isFocused(SIDE_ID),
       sidebarFocus: isFocused("sidebar"),
       vimNormal: vimNormal(),
-      vimInsert: settings.vim && isFocused("composer") && ui.vim.mode === "insert",
+      vimInsert: settings.vim && inComposer() && ui.vim.mode === "insert",
       tiles: settings.layout === "tiles",
       vim: settings.vim,
     };
@@ -2173,7 +2200,7 @@ export function mountApp<A extends AppHandle>(
 
   /** Vim in the composer, ahead of the app's own keys so Esc and normal-mode letters are its. */
   function vimKeys(key: Key): boolean {
-    if (!settings.vim || !isFocused("composer") || !composerEditor) return false;
+    if (!settings.vim || !inComposer() || !composerEditor) return false;
     if (ui.vim.mode === "insert") {
       if (matchesShortcut(key, "escape")) {
         ui.vim.mode = "normal";
@@ -2250,6 +2277,10 @@ export function mountApp<A extends AppHandle>(
         return true;
       }
       return false;
+    }
+    if (isFocused(SIDE_COMPOSER_ID) && matchesShortcut(key, "escape")) {
+      app!.focus(SIDE_ID);
+      return true;
     }
     if (isFocused("composer")) {
       if (matchesShortcut(key, "escape")) {
@@ -2407,6 +2438,8 @@ export function mountApp<A extends AppHandle>(
         focus(CHANGES_ID);
       } else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape")) {
         app!.focus("transcript");
+      } else if (ch === "i" && thread.lineage.sideChat) {
+        app!.focus(SIDE_COMPOSER_ID);
       } else return false;
     } else if (ch === "i" || matchesShortcut(key, "escape") || matchesShortcut(key, "tab")) {
       app!.focus("composer");
@@ -2795,6 +2828,28 @@ export function mountApp<A extends AppHandle>(
       marker === "needs" ? frame.theme.warning : frame.theme.muted,
     );
     text(frame, rect.x, rect.y + 1, "─".repeat(rect.columns), frame.theme.muted);
+    if (thread.lineage.sideChat) {
+      const draftKey = keyOf(thread);
+      const inputRows = composerRows(draftKey, rect.columns - 6);
+      const [, transcript, input] = cut(rect, "rows", [2, -1, inputRows]);
+      drawTranscript(frame, transcript, thread, SIDE_ID, 3);
+      drawComposer(
+        frame,
+        input,
+        draftKey,
+        "Message the side chat",
+        (message) => void send(thread, message),
+        {
+          environmentId: thread.environmentId,
+          cwd: threadFolder(thread)?.cwd ?? null,
+          instanceId: thread.modelSelection?.instanceId ?? null,
+          conversation: true,
+          sideChats: false,
+        },
+        SIDE_COMPOSER_ID,
+      );
+      return;
+    }
     const focused = isFocused(SIDE_ID);
     text(
       frame,
@@ -2870,7 +2925,7 @@ export function mountApp<A extends AppHandle>(
     let x = rect.x;
     for (const [value, label] of [
       ["changes", "Changes"],
-      ["subagent", "Subagent"],
+      ["subagent", sideThread()?.lineage.sideChat ? "Side chat" : "Subagent"],
     ] as const) {
       const on = value === tab;
       text(
@@ -3977,7 +4032,7 @@ export function mountApp<A extends AppHandle>(
   /** Up/Down move through the composer's menu, Tab or Enter picks, Esc hides it until the word changes. */
   function composerMenuKeys(key: Key): boolean {
     const menu = composerMenu;
-    if (!menu || !isFocused("composer")) return false;
+    if (!menu || !inComposer()) return false;
     if (matchesShortcut(key, "down") || matchesShortcut(key, "ctrl+n")) ui.menuIndex++;
     else if (matchesShortcut(key, "up") || matchesShortcut(key, "ctrl+p")) ui.menuIndex--;
     else if (matchesShortcut(key, "escape")) ui.menuDismissed = triggerKey(menu.trigger);
@@ -4006,10 +4061,13 @@ export function mountApp<A extends AppHandle>(
     placeholder: string,
     onSubmit: (message: string) => void,
     scope?: ComposerScope,
+    id = "composer",
   ) {
-    const focused = isFocused("composer");
-    if (focused && !ui.composerWasFocused) ui.vim = createVim();
-    ui.composerWasFocused = focused;
+    const focused = isFocused(id);
+    if (focused) {
+      if (ui.lastComposer !== id) ui.vim = createVim();
+      ui.lastComposer = id;
+    } else if (ui.lastComposer === id) ui.lastComposer = null;
     const normal = settings.vim && ui.vim.mode === "normal";
     const raised = surface(frame);
     // A raised block where the terminal's background is known; a border where it isn't.
@@ -4030,10 +4088,10 @@ export function mountApp<A extends AppHandle>(
     Textarea.Root(
       frame,
       {
-        id: "composer",
+        id,
         label: "Message",
-        autoFocus: true,
-        tabIndex: 0,
+        autoFocus: id === "composer",
+        tabIndex: id === "composer" ? 0 : 4,
         value: ui.composer.get(draftKey) ?? "",
         placeholder,
         onValueChange: (value, details) => {
@@ -4064,12 +4122,14 @@ export function mountApp<A extends AppHandle>(
       },
       (root) => {
         // The trap focuses its first part; the composer is where typing should start.
-        if (!ui.composerFocused) {
+        if (!ui.composerFocused && id === "composer") {
           ui.composerFocused = true;
           focus("composer");
         }
-        composerEditor = root.api;
-        composerPart = root;
+        if (focused) {
+          composerEditor = root.api;
+          composerPart = root;
+        }
         text(frame, inner.x + 1, inner.y, normal ? "❮" : "❯", {
           ...raised,
           ...(!focused ? frame.theme.muted : normal ? frame.theme.warning : frame.theme.primary),
@@ -4648,13 +4708,13 @@ export function mountApp<A extends AppHandle>(
           ["esc", "transcript"],
           ["space", "leader"],
         ]
-      : composerMenu && isFocused("composer")
+      : composerMenu && inComposer()
         ? [
             ["↑↓", "choose"],
             ["tab/enter", "insert"],
             ["esc", "hide"],
           ]
-        : isFocused("composer")
+        : inComposer()
           ? [
               ["enter", "send"],
               ["shift+enter", "new line"],
@@ -4691,7 +4751,12 @@ export function mountApp<A extends AppHandle>(
                     ["ctrl+p", "palette"],
                   ]
                 : isFocused(SIDE_ID)
-                  ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
+                  ? [
+                      ...entryHints.slice(0, 4),
+                      ...(sideThread()?.lineage.sideChat ? ([["i", "reply"]] as Hint[]) : []),
+                      ["h", "parent"],
+                      ["q", "close"],
+                    ]
                   : isFocused(CHANGES_ID)
                     ? [
                         ...((ui.changesView === "turns"
@@ -4739,7 +4804,6 @@ export function mountApp<A extends AppHandle>(
       now: new Date().toISOString(),
       collapsed: ui.collapsed,
       queued: outbox.list(),
-      sideChats: openSideChats(),
     });
     sidebarRows = built.rows;
     order = built.order;

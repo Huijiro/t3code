@@ -53,6 +53,7 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: ["leader", "."], command: "tui.threadMenu", when: "tui" },
   { key: ["leader", "d"], command: "tui.changes", when: "tui" },
   { key: ["leader", "f"], command: "tui.attach", when: "tui" },
+  { key: ["leader", "b"], command: "tui.sideChats", when: "tui" },
   // The transcript: plain keys scroll a line, as the wheel does; shifted ones step by entry.
   ...(["j", "down", "ctrl+e"] as const).map((key) => entry(key, "tui.transcript.lineDown")),
   ...(["k", "up", "ctrl+y"] as const).map((key) => entry(key, "tui.transcript.lineUp")),
