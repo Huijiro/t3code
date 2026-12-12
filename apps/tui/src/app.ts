@@ -2508,9 +2508,11 @@ export function mountApp<A extends AppHandle>(
           const end = layout.ends[cursor]! + shift;
           const previous = ui.feedOffset.get(feedKey) ?? Math.max(0, lines.length - rect.rows);
           offset = previous;
+          // The newest entry brings the gap under it, as following the bottom shows it.
+          const reach = cursor === count - 1 ? lines.length : end;
           if (!ui.freeScroll.has(feedKey)) {
             if (start < offset) offset = start;
-            if (end > offset + rect.rows) offset = Math.min(start, end - rect.rows);
+            if (reach > offset + rect.rows) offset = Math.min(start, reach - rect.rows);
           }
           offset = Math.max(0, Math.min(offset, Math.max(0, lines.length - rect.rows)));
           if (focused) {
