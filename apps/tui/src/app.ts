@@ -74,7 +74,6 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import {
-  drawImage,
   drawLines,
   type Frame,
   Input,
@@ -130,7 +129,7 @@ import {
 import { drawHints, drawPanel, drawSpread, type Hint, SPIN_MS, spinner, surface } from "./look.ts";
 import { drawPager, openPager, type Pager, pagerKeys } from "./pager.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
-import { type Picture, picture } from "./pictures.ts";
+import { drawPicture, type Picture, picture } from "./pictures.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
@@ -2847,7 +2846,7 @@ export function mountApp<A extends AppHandle>(
             end - x,
             Math.max(1, Math.round((band.rows * tall * width) / height)),
           );
-          drawImage(frame, { x, y: rect.y + top, columns, rows: band.rows }, shown.image);
+          drawPicture(frame, { x, y: rect.y + top, columns, rows: band.rows }, shown.image);
           x += columns + 2;
         } else {
           const label = shown.state === "loading" ? "Loading image…" : "Couldn't show this image.";

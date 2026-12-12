@@ -1,5 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- tmux is asked about once, at startup, outside any Effect runtime
+import * as NodeChildProcess from "node:child_process";
 import { PNG } from "pngjs";
-import { createImage, type Image } from "tui";
+import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
 
 export type Picture =
   | { readonly state: "loading" }
@@ -69,4 +71,60 @@ function decodePng(bytes: Uint8Array): Image {
     }
   }
   return createImage(out, width, height);
+}
+
+/**
+ * Whether tmux can pass kitty graphics through to the terminal around it. tui 0.4.1 turns images
+ * off under tmux and never wraps them for passthrough, so this does both until tui does.
+ */
+const tmuxPassthrough = (() => {
+  if (!process.env.TMUX || !/^(truecolor|24bit)$/.test(process.env.COLORTERM ?? "")) return false;
+  const pane = process.env.TMUX_PANE ? ["-t", process.env.TMUX_PANE] : [];
+  const ask = (...args: string[]) => {
+    try {
+      return NodeChildProcess.execFileSync("tmux", [...args, ...pane], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1000,
+      }).trim();
+    } catch {
+      return "";
+    }
+  };
+  return (
+    /^xterm-(kitty|ghostty)$/.test(ask("display", "-p", "#{client_termname}")) &&
+    /^(on|all)$/.test(ask("show", "-Apv", "allow-passthrough"))
+  );
+})();
+
+/** Draws an image, through tmux to the terminal around it when tmux lets it. */
+export function drawPicture(frame: Frame, rect: Rect, image: Image) {
+  if (!tmuxPassthrough) return drawImage(frame, rect, image);
+  frame.graphics = true;
+  const from = frame.graphicsOut.length;
+  drawImage(frame, rect, image);
+  for (let at = from; at < frame.graphicsOut.length; at++) {
+    frame.graphicsOut[at] = throughTmux(frame.graphicsOut[at]!);
+  }
+}
+
+/** Each kitty escape (ESC _ … ESC \\) in its own tmux passthrough, its ESCs doubled. */
+function throughTmux(bytes: Uint8Array): Uint8Array {
+  const open = [27, 80, 116, 109, 117, 120, 59];
+  const out: number[] = [];
+  let inside = false;
+  for (let at = 0; at < bytes.length; at++) {
+    const byte = bytes[at]!;
+    if (!inside) {
+      out.push(...open);
+      inside = true;
+    }
+    if (byte === 27) out.push(27);
+    out.push(byte);
+    if (byte === 92 && bytes[at - 1] === 27) {
+      out.push(27, 92);
+      inside = false;
+    }
+  }
+  return Uint8Array.from(out);
 }
