@@ -206,8 +206,9 @@ export function createFeedRenderer() {
     let layout: () => { lines: Line[]; spin: number };
     switch (entry.type) {
       case "message": {
-        const { role, text, streaming } = entry.message;
-        source = `m\u0000${role}\u0000${text}\u0000${streaming}\u0000${frame.tint === null}`;
+        const { role, text, streaming, attachments } = entry.message;
+        const attached = attachments.map((attachment) => attachment.name).join(" · ");
+        source = `m\u0000${role}\u0000${text}\u0000${streaming}\u0000${frame.tint === null}\u0000${attached}`;
         layout =
           role === "user"
             ? () => {
@@ -217,14 +218,23 @@ export function createFeedRenderer() {
                 const bodyInput = raised ?? { bold: true };
                 const pad = style(raised ?? {});
                 const width = Math.max(1, columns - 3);
-                return {
-                  lines: wrap(text, width).map((line): Line => [
+                const lines = wrap(text, width).map((line): Line => [
+                  { text: "▌ ", style: bar },
+                  ...linkedLine(line, bodyInput, frame.styles),
+                  { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
+                ]);
+                if (attached) {
+                  const files = truncate(
+                    `${attachments.length === 1 ? "attached" : `${attachments.length} attached`}: ${attached}`,
+                    width,
+                  );
+                  lines.push([
                     { text: "▌ ", style: bar },
-                    ...linkedLine(line, bodyInput, frame.styles),
-                    { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
-                  ]),
-                  spin: -1,
-                };
+                    { text: files, style: style({ ...raised, ...frame.theme.muted }) },
+                    { text: " ".repeat(Math.max(0, width - widthOf(files) + 1)), style: pad },
+                  ]);
+                }
+                return { lines, spin: -1 };
               }
             : () => {
                 const lines = markdown!.lines(

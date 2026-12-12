@@ -150,6 +150,7 @@ const TUI_KEYBINDING_COMMANDS = [
   "tui.settings",
   "tui.threadMenu",
   "tui.changes",
+  "tui.attach",
   "tui.focus.left",
   "tui.focus.down",
   "tui.focus.up",

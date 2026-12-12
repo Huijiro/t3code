@@ -101,6 +101,14 @@ import {
 import { type Marker, markerGlyph } from "./icons.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createThreadOutbox, queuedKey, type QueuedThread } from "./outbox.ts";
+import {
+  isImagePath,
+  type LocalImage,
+  localImage,
+  pastedImages,
+  resolvePath,
+  uploadImages,
+} from "./images.ts";
 import { createNotifier, type Notifier } from "./notify.ts";
 import {
   type Candidate,
@@ -353,6 +361,8 @@ export function mountApp<A extends AppHandle>(
     /** Which tab the right pane shows when a subagent is open too. */
     rightTab: "changes" as "changes" | "subagent",
     changesCursor: 0,
+    /** Images waiting in each message box, by its draft key. */
+    images: new Map<string, ReadonlyArray<LocalImage>>(),
     /** The composer menu's word and highlighted row, and a word whose menu Esc hid. */
     menuFor: "",
     menuIndex: 0,
@@ -627,6 +637,7 @@ export function mountApp<A extends AppHandle>(
       threadId: ThreadId.make(crypto.randomUUID()),
       messageId: MessageId.make(crypto.randomUUID()),
       title: deriveThreadTitleSeed({ text: message, attachments: [] }),
+      ...(ui.images.get(DRAFT_KEY)?.length ? { images: ui.images.get(DRAFT_KEY) } : {}),
       text: message,
       modelSelection: resolved.model,
       runtimeMode: resolved.runtimeMode,
@@ -655,6 +666,7 @@ export function mountApp<A extends AppHandle>(
     // The queue first, so a send survives a lost connection or a closed TUI.
     outbox.add(item);
     ui.composer.set(DRAFT_KEY, "");
+    ui.images.delete(DRAFT_KEY);
     const connected = connectedEnvironments.has(environmentId);
     if (keepDrafting) beginDraft(draft);
     else if (connected) {
@@ -711,6 +723,12 @@ export function mountApp<A extends AppHandle>(
       checkout = { branch: prepared.value.branch, worktreePath: prepared.value.worktreePath };
       pullRequest ??= { ...prepared.value.pullRequest, isDraft: false };
     }
+    let attachments: Awaited<ReturnType<typeof uploadImages>> = [];
+    try {
+      attachments = await uploadImages(item.images ?? []);
+    } catch {
+      return refuse("An attached image could not be read anymore.");
+    }
     const result = await runAtomCommand(
       registry,
       threadEnvironment.startTurn,
@@ -722,7 +740,7 @@ export function mountApp<A extends AppHandle>(
             messageId: item.messageId,
             role: "user",
             text: item.text,
-            attachments: [],
+            attachments,
             ...(pullRequest
               ? {
                   context: {
@@ -887,6 +905,17 @@ export function mountApp<A extends AppHandle>(
       );
       if (approval.approval.supportsFeedback) return;
     }
+    const draftKey = keyOf(thread);
+    const images = ui.images.get(draftKey) ?? [];
+    let attachments: Awaited<ReturnType<typeof uploadImages>> = [];
+    try {
+      attachments = await uploadImages(images);
+    } catch {
+      if (!ui.composer.get(draftKey)) ui.composer.set(draftKey, message);
+      notice("An attached image could not be read; the message was not sent.");
+      return;
+    }
+    ui.images.delete(draftKey);
     const result = await runAtomCommand(registry, threadEnvironment.startTurn, {
       environmentId: thread.environmentId,
       input: {
@@ -895,7 +924,7 @@ export function mountApp<A extends AppHandle>(
           messageId: MessageId.make(crypto.randomUUID()),
           role: "user",
           text: message,
-          attachments: [],
+          attachments,
         },
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
@@ -1817,6 +1846,7 @@ export function mountApp<A extends AppHandle>(
       { value: "thread", label: "Thread actions…", group: "Actions", run: threadMenu },
       { value: "draft", label: "Draft settings…", group: "Actions", run: draftSettingsMenu },
       { value: "changes", label: "Show or hide changes", group: "Actions", run: toggleChanges },
+      { value: "attach", label: "Attach an image…", group: "Actions", run: attachPicker },
       {
         value: "scm",
         label: "Commit, push or pull request…",
@@ -1970,6 +2000,7 @@ export function mountApp<A extends AppHandle>(
     "tui.settings": settingsPicker,
     "tui.threadMenu": threadMenu,
     "tui.changes": toggleChanges,
+    "tui.attach": attachPicker,
     "tui.focus.left": () => focusToward("left"),
     "tui.focus.down": () => focusToward("down"),
     "tui.focus.up": () => focusToward("up"),
@@ -3562,6 +3593,109 @@ export function mountApp<A extends AppHandle>(
     });
   }
 
+  /** The message box on screen, and what its `@` and `/` menus search. */
+  function openComposer(): {
+    readonly draftKey: string;
+    readonly scope: ComposerScope | null;
+  } | null {
+    const thread = openThread();
+    if (thread) {
+      return {
+        draftKey: keyOf(thread),
+        scope: {
+          environmentId: thread.environmentId,
+          cwd: threadFolder(thread)?.cwd ?? null,
+          instanceId: thread.modelSelection?.instanceId ?? null,
+          conversation: true,
+        },
+      };
+    }
+    if (ui.open?.kind !== "draft" || !ui.draft) return null;
+    const environmentId = ui.draft.environmentId;
+    const root = project(environmentId, ui.draft.projectId)?.workspaceRoot ?? null;
+    return {
+      draftKey: DRAFT_KEY,
+      scope: environmentId
+        ? { environmentId, cwd: root, instanceId: null, conversation: false }
+        : null,
+    };
+  }
+
+  function attachImages(draftKey: string, added: ReadonlyArray<LocalImage>) {
+    const current = ui.images.get(draftKey) ?? [];
+    const next = [
+      ...current,
+      ...added.filter((image) => !current.some((each) => each.path === image.path)),
+    ];
+    ui.images.set(draftKey, next);
+    notice(`Attached ${added.map((image) => image.name).join(", ")}.`);
+  }
+
+  /**
+   * Images on this computer: type or paste a path, or pick one in the thread's folder when the
+   * server runs here. Attached images are listed first, to remove.
+   */
+  function attachPicker() {
+    const composer = openComposer();
+    if (!composer) return notice("Open a thread or the new-thread box first.");
+    const { draftKey, scope } = composer;
+    const attached = ui.images.get(draftKey) ?? [];
+    const items: PickerItem[] = attached.map((image) => ({
+      value: `remove:${image.path}`,
+      label: `Remove ${image.name}`,
+      group: "Attached",
+    }));
+    const picker = openPicker(
+      "Attach an image: type or paste its path",
+      items,
+      (value) => {
+        if (value.startsWith("remove:")) {
+          const path = value.slice("remove:".length);
+          ui.images.set(
+            draftKey,
+            (ui.images.get(draftKey) ?? []).filter((image) => image.path !== path),
+          );
+          return;
+        }
+        const image = localImage(value);
+        if (typeof image === "string") notice(image);
+        else attachImages(draftKey, [image]);
+      },
+      undefined,
+      {
+        create: {
+          label: (path) => `Attach ${resolvePath(path)}`,
+          run: (path) => {
+            const image = localImage(path);
+            if (typeof image === "string") notice(image);
+            else attachImages(draftKey, [image]);
+          },
+        },
+      },
+    );
+    ui.picker = picker;
+    // The server's folder is this computer's only when the server runs here.
+    if (!scope?.cwd || !isLocalEnvironment(scope.environmentId)) return;
+    const cwd = scope.cwd;
+    whenLoaded(
+      projectEnvironment.searchEntries({
+        environmentId: scope.environmentId,
+        input: { cwd, query: "", limit: 50, kind: "file", imageOnly: true },
+      }),
+      (found) => {
+        const images = (found?.entries ?? [])
+          .filter((entry) => isImagePath(entry.path))
+          .map((entry) => ({
+            value: `${cwd}/${entry.path}`,
+            label: entry.path,
+            group: "In this folder",
+          }));
+        picker.items = [...picker.items, ...images];
+        redraw();
+      },
+    );
+  }
+
   /** What a composer's `@`, `/` and `$` menus search: the checkout and the provider of the next turn. */
   interface ComposerScope {
     readonly environmentId: EnvironmentId;
@@ -3777,7 +3911,24 @@ export function mountApp<A extends AppHandle>(
         tabIndex: 0,
         value: ui.composer.get(draftKey) ?? "",
         placeholder,
-        onValueChange: (value) => ui.composer.set(draftKey, value),
+        onValueChange: (value, details) => {
+          const before = ui.composer.get(draftKey) ?? "";
+          // Typing adds one character at a time; more at once is a paste, and a dropped file
+          // arrives as its pasted path.
+          if (value.length > before.length + 1) {
+            let start = 0;
+            while (start < before.length && before[start] === value[start]) start++;
+            const pasted = value.slice(start, value.length - (before.length - start));
+            const images = pastedImages(pasted);
+            if (images) {
+              details.cancel();
+              attachImages(draftKey, images);
+              redraw();
+              return;
+            }
+          }
+          ui.composer.set(draftKey, value);
+        },
         onSubmit: (value) => {
           const message = value.trim();
           if (!message) return;
@@ -3801,6 +3952,16 @@ export function mountApp<A extends AppHandle>(
         Textarea.Field(root, { ...inner, x: inner.x + 3, columns: inner.columns - 4 });
       },
     );
+    const images = ui.images.get(draftKey) ?? [];
+    if (images.length > 0) {
+      const names = images.map((image) => image.name).join(" · ");
+      const hint = keymap().label("tui.attach", keyContext());
+      const line = ` ${images.length === 1 ? "image" : `${images.length} images`}: ${names}${hint ? ` · ${hint} to change` : ""} `;
+      text(frame, rect.x + 2, rect.y, truncate(line, rect.columns - 4), {
+        ...raised,
+        ...frame.theme.muted,
+      });
+    }
     if (focused && !normal && scope) {
       if (scope.cwd && scope.instanceId) {
         atoms.get(

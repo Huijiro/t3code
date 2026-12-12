@@ -42,6 +42,17 @@ const QueuedThread = Schema.Struct({
       metadata: Schema.NullOr(PullRequestContextMetadata),
     }),
   ),
+  /** Images on this computer to send with the first message, read when it sends. */
+  images: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        name: Schema.String,
+        mimeType: Schema.String,
+        sizeBytes: Schema.Number,
+      }),
+    ),
+  ),
   /** Why the machine refused it; it then waits for a retry instead of sending again by itself. */
   error: Schema.NullOr(Schema.String),
 });

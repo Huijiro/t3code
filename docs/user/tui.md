@@ -22,6 +22,7 @@ Threads you start while the server is away are kept and sent once it is back. A 
 - **Leader .** (or `o` or a right-click on a thread in the sidebar, or **Thread actions…** in the palette) opens the thread's menu: rename, regenerate the title, pin, settle, snooze, mark unread, group, copy its ID, branch, or path, archive, and delete. In the sidebar it acts on every thread marked with `x`.
 - **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**. Moving it onto a group adds it to the group; moving it past the group's first or last thread takes it out.
 - In the message box, `@` lists files in the thread's folder to mention, `/` lists the agent's commands and skills (and `/model`), and `$` lists its skills. **↑**/**↓** choose, **Tab** or **Enter** inserts, and **Esc** hides the list.
+- **Leader f** (or **Attach an image…** in the palette) attaches a PNG, JPEG, GIF or WebP image from this computer: type or paste its path. Dropping an image file onto the terminal, which pastes its path, attaches it too. Attached images are listed on the message box's edge; open **Leader f** again to remove one.
 
 ## New threads
 
