@@ -257,7 +257,7 @@ export function createFeedRenderer() {
                 : line.startsWith("-")
                   ? frame.theme.destructive
                   : frame.theme.muted;
-              lines.push(linkedLine(truncate(`${indent}  ${line}`, columns), tone, frame.styles));
+              lines.push(linkedLine(`${indent}  ${line}`, tone, frame.styles, columns));
             }
             if (detailLines.length > INLINE_DETAIL_LINES) {
               lines.push([
