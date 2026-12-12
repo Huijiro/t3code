@@ -8,6 +8,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type UploadChatImageAttachment,
 } from "@t3tools/contracts";
+import { t } from "gt-i18n";
 
 /** An image on this computer, waiting in the message box to go out with the message. */
 export interface LocalImage {
@@ -35,17 +36,18 @@ export const resolvePath = (path: string) =>
 export function localImage(path: string): LocalImage | string {
   const full = resolvePath(path);
   const mimeType = MIME_TYPES[NodePath.extname(full).toLowerCase()];
-  if (!mimeType) return "Only PNG, JPEG, GIF and WebP images can be attached.";
+  if (!mimeType) return t`Only PNG, JPEG, GIF and WebP images can be attached.`;
   let sizeBytes: number;
   try {
     const stat = NodeFS.statSync(full);
-    if (!stat.isFile()) return `${NodePath.basename(full)} isn't a file.`;
+    if (!stat.isFile()) return t`${{ name: NodePath.basename(full) }} isn't a file.`;
     sizeBytes = stat.size;
   } catch {
-    return `No file at ${full}.`;
+    return t`No file at ${{ path: full }}.`;
   }
   if (sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-    return `${NodePath.basename(full)} is over ${PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 1_000_000} MB.`;
+    const megabytes = String(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 1_000_000);
+    return t`${{ name: NodePath.basename(full) }} is over ${{ megabytes }} MB.`;
   }
   return { path: full, name: NodePath.basename(full), mimeType, sizeBytes };
 }

@@ -11,19 +11,22 @@
   "scripts": {
     "dev": "node src/main.ts",
     "typecheck": "tsc --noEmit -p .",
-    "test": "vp test run"
+    "test": "vp test run",
+    "i18n:generate": "gt generate"
   },
   "dependencies": {
     "@t3tools/client-runtime": "workspace:*",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "effect": "catalog:",
+    "gt-i18n": "2.0.0-samsara.15",
     "jpeg-js": "0.4.4",
     "pngjs": "7.0.0",
     "tui": "0.4.1"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/pngjs": "6.0.5"
+    "@types/pngjs": "6.0.5",
+    "gt": "3.0.0-samsara.16"
   }
 }

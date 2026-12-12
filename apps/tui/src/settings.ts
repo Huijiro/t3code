@@ -10,6 +10,8 @@ export interface TuiSettings {
   readonly layout: "default" | "focus" | "tiles";
   /** Normal and insert modes in the composer. */
   readonly vim: boolean;
+  /** A locale, or "system" for the terminal's own. */
+  readonly language: string;
 }
 
 const DEFAULTS: TuiSettings = {
@@ -18,6 +20,7 @@ const DEFAULTS: TuiSettings = {
   notifications: true,
   layout: "default",
   vim: false,
+  language: "system",
 };
 
 /** The TUI's own settings, in the state folder; anything unreadable falls back to the defaults. */
@@ -32,6 +35,7 @@ export function readSettings(): TuiSettings {
       notifications: raw.notifications === false ? false : DEFAULTS.notifications,
       layout: raw.layout === "focus" || raw.layout === "tiles" ? raw.layout : DEFAULTS.layout,
       vim: raw.vim === true,
+      language: typeof raw.language === "string" ? raw.language : DEFAULTS.language,
     };
   } catch {
     return DEFAULTS;

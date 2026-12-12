@@ -2,6 +2,7 @@ import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-fe
 import { isInsideMarkdownCode } from "@t3tools/shared/composerContextReferences";
 import { autolinkMarkdown, linkedLine, shortPaths } from "./links.ts";
 import { elapsed, spinner } from "./look.ts";
+import { part, plural, t } from "gt-i18n";
 import { createMarkdown, type Frame, type Line, surfaceOf, truncate, widthOf, wrap } from "tui";
 
 /** Inline detail stops here; the rest waits for the pager. */
@@ -321,8 +322,9 @@ export function createFeedRenderer() {
                   { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
                 ]);
                 if (attached) {
+                  const count = attachments.length;
                   const files = truncate(
-                    `${attachments.length === 1 ? "attached" : `${attachments.length} attached`}: ${attached}`,
+                    t`${plural({ count }, { "=1": part`attached: ${{ attached }}`, other: part`${{ count }} attached: ${{ attached }}` })}`,
                     width,
                   );
                   lines.push([
@@ -397,8 +399,19 @@ export function createFeedRenderer() {
             const failures = activities.filter((activity) => activity.status === "failure").length;
             const many = activities.length > 1;
             const tail: Array<readonly [string, number]> = [];
-            if (many) tail.push([` · ${activities.length} steps`, muted]);
-            if (many && failures > 0) tail.push([` · ${failures} failed`, failed]);
+            const count = activities.length;
+            if (many) {
+              tail.push([
+                ` · ${t`${plural({ count }, { one: part`${{ count }} step`, other: part`${{ count }} steps` })}`}`,
+                muted,
+              ]);
+            }
+            if (many && failures > 0) {
+              tail.push([
+                ` · ${t({ context: "steps that failed" })`${plural({ count: failures }, { one: part`${{ count: failures }} failed`, other: part`${{ count: failures }} failed` })}`}`,
+                failed,
+              ]);
+            }
             return {
               lines: [
                 stepRow(
@@ -416,7 +429,17 @@ export function createFeedRenderer() {
           let spin = -1;
           const many = activities.length > 1;
           const indent = many ? `${STEP_INDENT}  ` : STEP_INDENT;
-          if (many) lines.push(stepRow(STEP_INDENT, "▾", muted, `${activities.length} steps`));
+          const count = activities.length;
+          if (many) {
+            lines.push(
+              stepRow(
+                STEP_INDENT,
+                "▾",
+                muted,
+                t`${plural({ count }, { one: part`${{ count }} step`, other: part`${{ count }} steps` })}`,
+              ),
+            );
+          }
           activities.forEach((activity, index) => {
             if (index === liveAt) spin = lines.length;
             lines.push(
@@ -439,9 +462,10 @@ export function createFeedRenderer() {
               lines.push(linkedLine(`${indent}  ${line}`, tone, frame.styles, columns));
             }
             if (detailLines.length > INLINE_DETAIL_LINES) {
+              const hidden = detailLines.length - INLINE_DETAIL_LINES;
               lines.push([
                 {
-                  text: `${indent}  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · o opens all`,
+                  text: `${indent}  … ${t`${plural({ count: hidden }, { one: part`${{ count: hidden }} more line`, other: part`${{ count: hidden }} more lines` })}`} · ${t`${{ key: "o" }} opens all`}`,
                   style: muted,
                 },
               ]);
@@ -462,7 +486,12 @@ export function createFeedRenderer() {
         if (entry.workingSince) {
           return {
             lines: [
-              stepRow(STEP_INDENT, "·", muted, `Working · ${elapsed(entry.workingSince, now)}`),
+              stepRow(
+                STEP_INDENT,
+                "·",
+                muted,
+                `${t({ context: "status: the agent is busy" })`Working`} · ${elapsed(entry.workingSince, now)}`,
+              ),
             ],
             spin: 0,
           };
@@ -480,7 +509,7 @@ export function createFeedRenderer() {
               STEP_INDENT,
               "·",
               muted,
-              `${entry.providerStartingLabel ?? entry.label ?? "Thinking"} · ${elapsed(entry.createdAt, now)}`,
+              `${entry.providerStartingLabel ?? entry.label ?? t`Thinking`} · ${elapsed(entry.createdAt, now)}`,
             ),
           ],
           spin: 0,
@@ -492,7 +521,7 @@ export function createFeedRenderer() {
           const lines = markdown!.lines(autolinkMarkdown(sent), columns);
           while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
           return {
-            lines: [stepRow("", "↗", muted, "Sent to another thread"), ...lines],
+            lines: [stepRow("", "↗", muted, t`Sent to another thread`), ...lines],
             spin: -1,
           };
         };
@@ -502,7 +531,14 @@ export function createFeedRenderer() {
         const names = entry.images.map((image) => shortPaths(image.path)).join(", ");
         source = `v\u0000${names}`;
         layout = () => ({
-          lines: [stepRow(STEP_INDENT, "▣", muted, `Viewed ${names} · o opens in T3 Code`)],
+          lines: [
+            stepRow(
+              STEP_INDENT,
+              "▣",
+              muted,
+              `${t`Viewed ${{ names }}`} · ${t`${{ key: "o" }} opens in ${{ product: "T3 Code" }}`}`,
+            ),
+          ],
           spin: -1,
         });
         break;
@@ -515,7 +551,14 @@ export function createFeedRenderer() {
             : `${entry.app.server} · ${entry.app.tool}`;
         source = `c\u0000${label}`;
         layout = () => ({
-          lines: [stepRow(STEP_INDENT, "▣", muted, `${label} · o opens in T3 Code`)],
+          lines: [
+            stepRow(
+              STEP_INDENT,
+              "▣",
+              muted,
+              `${label} · ${t`${{ key: "o" }} opens in ${{ product: "T3 Code" }}`}`,
+            ),
+          ],
           spin: -1,
         });
         break;
@@ -602,13 +645,16 @@ export function createFeedRenderer() {
             ? [
                 { text: STEP_INDENT, style: muted },
                 { text: "? ", style: frame.styles.style(frame.theme.warning) },
-                { text: "Waiting for your answer", style: muted },
+                { text: t`Waiting for your answer`, style: muted },
               ]
             : [
                 { text: STEP_INDENT, style: muted },
                 // One spinner is enough: a live step right above already turns.
                 lastSpins ? { text: "· ", style: muted } : { text: glyph, style: turning },
-                { text: `Working · ${elapsed(run.since, now)}`, style: muted },
+                {
+                  text: `${t({ context: "status: the agent is busy" })`Working`} · ${elapsed(run.since, now)}`,
+                  style: muted,
+                },
               ],
         );
       }

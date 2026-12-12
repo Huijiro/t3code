@@ -1,3 +1,4 @@
+import { part, plural, t } from "gt-i18n";
 import {
   drawLines,
   type Frame,
@@ -140,8 +141,8 @@ export function drawPager(frame: Frame, rect: Rect, pager: Pager) {
   const end = Math.min(lines.length, pager.top + body.rows);
   const where =
     lines.length <= body.rows
-      ? `${lines.length} line${lines.length === 1 ? "" : "s"}`
-      : `${pager.top + 1}–${end} of ${lines.length}`;
+      ? t`${plural({ count: lines.length }, { one: part`${{ count: lines.length }} line`, other: part`${{ count: lines.length }} lines` })}`
+      : t`${{ first: String(pager.top + 1) }}–${{ last: String(end) }} of ${{ total: String(lines.length) }}`;
   drawSpread(
     frame,
     { ...rect, x: rect.x + 1, columns: rect.columns - 2 },
@@ -183,20 +184,25 @@ export function drawPager(frame: Frame, rect: Rect, pager: Pager) {
       `/${pager.query}▏`,
       frame.theme.primary,
       pager.query === ""
-        ? "enter search · esc cancel"
-        : `${found} line${found === 1 ? "" : "s"} · enter`,
+        ? `enter ${t({ context: "key hint, verb" })`search`} · esc ${t({ context: "key hint, verb" })`cancel`}`
+        : `${t`${plural({ count: found }, { one: part`${{ count: found }} line`, other: part`${{ count: found }} lines` })}`} · enter`,
       muted,
     );
     return;
   }
   const hints: Array<readonly [string, string]> = [
-    ["j/k", "scroll"],
-    ["ctrl+d/u", "half page"],
-    ["space/b", "page"],
-    ["g/G", "top/end"],
-    ["/", "search"],
+    ["j/k", t({ context: "key hint, verb" })`scroll`],
+    ["ctrl+d/u", t({ context: "key hint: scrolls half a page" })`half page`],
+    ["space/b", t({ context: "key hint: scrolls a page" })`page`],
+    ["g/G", t({ context: "key hint: jumps to the top or the end" })`top/end`],
+    ["/", t({ context: "key hint, verb" })`search`],
   ];
-  if (pager.query !== "") hints.push(["n/N", "next/prev"]);
-  hints.push(["y", "copy"], ["q", "close"]);
+  if (pager.query !== "") {
+    hints.push(["n/N", t({ context: "key hint: next or previous match" })`next/prev`]);
+  }
+  hints.push(
+    ["y", t({ context: "key hint, verb" })`copy`],
+    ["q", t({ context: "key hint, verb: closes the pager" })`close`],
+  );
   drawHints(frame, rect.x + 1, footer, rect.columns - 2, hints);
 }

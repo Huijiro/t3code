@@ -1,3 +1,4 @@
+import { t } from "gt-i18n";
 import { center, Dialog, type Frame, type Key, matchesShortcut, paint, text, truncate } from "tui";
 
 import { drawHints, drawSpread, surface } from "./look.ts";
@@ -169,7 +170,7 @@ export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
           count,
           muted,
         );
-        if (!picker.filter) text(frame, rect.x + 3, rect.y, "type to search", muted);
+        if (!picker.filter) text(frame, rect.x + 3, rect.y, t`type to search`, muted);
         text(frame, rect.x, rect.y + 1, "─".repeat(rect.columns), muted);
         const listRows = rect.rows - 3;
         const top = scrollTop(picker, rows, listRows);
@@ -199,7 +200,7 @@ export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
           if (selected)
             text(frame, rect.x, y, "▌", { ...frame.theme.selection, ...frame.theme.primary });
         });
-        if (shown.length === 0) text(frame, rect.x + 1, rect.y + 2, "Nothing matches.", muted);
+        if (shown.length === 0) text(frame, rect.x + 1, rect.y + 2, t`Nothing matches.`, muted);
         if (rows.length > listRows) {
           const position = Math.round((top / Math.max(1, rows.length - listRows)) * 100);
           text(
@@ -216,11 +217,13 @@ export function drawPicker(frame: Frame, picker: Picker, close: () => void) {
           rect.y + rect.rows - 1,
           rect.columns - 6,
           [
-            ["↑↓", "move"],
-            ...(picker.cycle ? ([["←→", "change"]] as const) : []),
+            ["↑↓", t({ context: "key hint, verb: moves the selection" })`move`],
+            ...(picker.cycle
+              ? ([["←→", t({ context: "key hint, verb: changes the value" })`change`]] as const)
+              : []),
             ...(picker.tab ? ([["tab", picker.tab.hint]] as const) : []),
-            ["enter", "pick"],
-            ["esc", "close"],
+            ["enter", t({ context: "key hint, verb: chooses the item" })`pick`],
+            ["esc", t({ context: "key hint, verb: closes the dialog" })`close`],
           ],
           on,
         );

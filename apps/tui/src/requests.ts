@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import type { ProviderApprovalDecision } from "@t3tools/contracts";
 import type { AtomRegistry } from "effect/reactivity";
+import { part, plural, t } from "gt-i18n";
 import {
   type Frame,
   Input,
@@ -62,9 +63,12 @@ const DECISION_KEYS: Record<ProviderApprovalDecision, string> = {
 /** The provider's options when it sends them, otherwise approve once, for the session, or deny. */
 export function approvalOptions(approval: ThreadPendingApproval) {
   const options = approval.options ?? [
-    { decision: "accept" as const, label: "Approve once" },
-    { decision: "acceptForSession" as const, label: "Approve for this session" },
-    { decision: "decline" as const, label: "Deny" },
+    { decision: "accept" as const, label: t`Approve once` },
+    { decision: "acceptForSession" as const, label: t`Approve for this session` },
+    {
+      decision: "decline" as const,
+      label: t({ context: "verb, refuse the agent's request" })`Deny`,
+    },
   ];
   return options.map((option) => ({ ...option, key: DECISION_KEYS[option.decision] }));
 }
@@ -120,7 +124,7 @@ export function createRequests(context: RequestContext) {
   ) {
     const id = pending.approval.requestId;
     if (responding.has(id) || pending.approval.responseCapability !== "live") {
-      context.notice("That request can no longer be answered.");
+      context.notice(t`That request can no longer be answered.`);
       return;
     }
     responding.add(id);
@@ -134,7 +138,7 @@ export function createRequests(context: RequestContext) {
       },
     });
     responding.delete(id);
-    context.notice(result._tag === "Success" ? "" : "The answer did not reach the agent.");
+    context.notice(result._tag === "Success" ? "" : t`The answer did not reach the agent.`);
     context.leaveCard();
   }
 
@@ -151,7 +155,7 @@ export function createRequests(context: RequestContext) {
   async function submitQuestion(pending: Question) {
     const built = buildPendingUserInputAnswers(pending.input.questions, draftsFor(pending));
     if (built === null) {
-      context.notice("Every required question needs an answer.");
+      context.notice(t`Every required question needs an answer.`);
       return;
     }
     responding.add(pending.input.requestId);
@@ -160,20 +164,22 @@ export function createRequests(context: RequestContext) {
       input: { threadId: pending.thread.id, requestId: pending.input.requestId, answers: built },
     });
     responding.delete(pending.input.requestId);
-    context.notice(result._tag === "Success" ? "" : "The answer did not reach the agent.");
+    context.notice(result._tag === "Success" ? "" : t`The answer did not reach the agent.`);
     context.leaveCard();
   }
 
   async function dismissQuestion(pending: Question) {
     if (!pending.input.dismissible) {
-      context.notice("This question can't be dismissed; ctrl+x interrupts the turn.");
+      context.notice(
+        t`This question can't be dismissed; ${{ key: "ctrl+x" }} interrupts the turn.`,
+      );
       return;
     }
     const result = await runAtomCommand(context.registry, threadEnvironment.dismissUserInput, {
       environmentId: pending.thread.environmentId,
       input: { threadId: pending.thread.id, requestId: pending.input.requestId },
     });
-    context.notice(result._tag === "Success" ? "Question dismissed." : "Dismissing failed.");
+    context.notice(result._tag === "Success" ? t`Question dismissed.` : t`Dismissing failed.`);
     context.leaveCard();
   }
 
@@ -221,9 +227,16 @@ export function createRequests(context: RequestContext) {
   ) {
     const muted = frame.theme.muted;
     const id = requestId(pending);
-    const source = fromSubagent ? ` · from subagent "${truncate(pending.thread.title, 30)}"` : "";
-    const queue = more > 0 ? ` · ${more} more waiting` : "";
-    const hint = focused || context.isFocused(OTHER_ID) ? "" : "leader a or shift+tab answers · ";
+    const title = truncate(pending.thread.title, 30);
+    const source = fromSubagent ? ` · ${t`from subagent "${{ title }}"`}` : "";
+    const queue =
+      more > 0
+        ? ` · ${t`${plural({ count: more }, { one: part`${{ count: more }} more waiting`, other: part`${{ count: more }} more waiting` })}`}`
+        : "";
+    const hint =
+      focused || context.isFocused(OTHER_ID)
+        ? ""
+        : `${t`${{ leader: "leader a" }} or ${{ backtab: "shift+tab" }} answers`} · `;
     let y = rect.y;
     const row = (label: string, selected: boolean) => {
       const on = selected && focused ? frame.theme.selection : {};
@@ -238,7 +251,7 @@ export function createRequests(context: RequestContext) {
         rect.x,
         y++,
         truncate(
-          `Approve ${pending.approval.requestKind.replaceAll("_", " ")}?${source}${queue}`,
+          `${t`Approve ${{ kind: pending.approval.requestKind.replaceAll("_", " ") }}?`}${source}${queue}`,
           rect.columns,
         ),
         frame.theme.heading,
@@ -247,15 +260,30 @@ export function createRequests(context: RequestContext) {
         text(frame, rect.x, y++, line, frame.theme.code);
       }
       if (pending.approval.reason) {
-        text(frame, rect.x, y++, truncate(`why: ${pending.approval.reason}`, rect.columns), muted);
+        text(
+          frame,
+          rect.x,
+          y++,
+          truncate(t`why: ${{ reason: pending.approval.reason }}`, rect.columns),
+          muted,
+        );
       }
       const options = approvalOptions(pending.approval);
       const selected = highlight.get(id) ?? 0;
       options.forEach((option, index) => row(`${option.key}  ${option.label}`, index === selected));
       const feedback = pending.approval.supportsFeedback
-        ? "a message sent now denies with it as feedback · "
+        ? `${t`a message sent now denies with it as feedback`} · `
         : "";
-      text(frame, rect.x, y, truncate(`${hint}${feedback}ctrl+x interrupts`, rect.columns), muted);
+      text(
+        frame,
+        rect.x,
+        y,
+        truncate(
+          `${hint}${feedback}ctrl+x ${t({ context: "key hint, verb" })`interrupts`}`,
+          rect.columns,
+        ),
+        muted,
+      );
       return;
     }
     const { at, question } = currentQuestion(pending);
@@ -292,7 +320,7 @@ export function createRequests(context: RequestContext) {
           id: OTHER_ID,
           tabIndex: -1,
           value: draft?.customAnswer ?? "",
-          placeholder: "your own answer, enter sends",
+          placeholder: t`your own answer, ${{ key: "enter" }} sends`,
           onValueChange: (value) =>
             setDraft(pending, question.id, setPendingUserInputCustomAnswer(question, draft, value)),
           onSubmit: () => nextQuestion(pending),
@@ -301,14 +329,22 @@ export function createRequests(context: RequestContext) {
       );
       y++;
     }
-    const multi = question.multiSelect ? "x toggles · enter next · " : "";
-    const dismiss = pending.input.dismissible ? "d dismisses · " : "";
-    const own = question.allowCustomAnswer ? "o own answer · " : "";
+    const multi = question.multiSelect
+      ? `x ${t({ context: "key hint, verb: selects or clears an option" })`toggles`} · enter ${t({ context: "key hint: goes to the next question" })`next`} · `
+      : "";
+    const dismiss = pending.input.dismissible
+      ? `d ${t({ context: "key hint, verb" })`dismisses`} · `
+      : "";
+    const own = question.allowCustomAnswer
+      ? `o ${t({ context: "key hint: type an answer of your own" })`own answer`} · `
+      : "";
+    const picks = t({ context: "key hint, verb: chooses an option" })`picks`;
+    const leaves = t({ context: "key hint, verb: leaves the card" })`leaves`;
     text(
       frame,
       rect.x,
       y,
-      truncate(`${hint}1-9 picks · ${multi}${own}${dismiss}esc leaves`, rect.columns),
+      truncate(`${hint}1-9 ${picks} · ${multi}${own}${dismiss}esc ${leaves}`, rect.columns),
       muted,
     );
   }

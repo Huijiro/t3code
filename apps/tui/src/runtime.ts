@@ -93,6 +93,7 @@ const layerCapabilities = Layer.succeedContext(
       ClientCapabilities.ClientPresentation,
       ClientCapabilities.ClientPresentation.of({
         metadata: {
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- device metadata sent to the server, not copy drawn here
           label: "Terminal (TUI)",
           deviceType: "desktop",
           os: NodeOS.type(),

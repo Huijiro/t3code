@@ -42,6 +42,7 @@ import {
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { m } from "gt-i18n";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "./runtime.ts";
@@ -164,10 +165,14 @@ const EMPTY_FEED: FeedView = {
   hasOlder: false,
 };
 
+/** The language on screen, so feed text built from shared labels follows a switch. */
+export const localeAtom = Atom.make("en");
+
 const threadFeedAtom = Atom.family((key: string) => {
   const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
   const cache = createThreadFeedCache();
   return Atom.make((get): FeedView => {
+    const locale = get(localeAtom);
     const state = AsyncResult.getOrElse(
       get(environmentThreads.stateAtom(environmentId, threadId)),
       () => null,
@@ -188,6 +193,8 @@ const threadFeedAtom = Atom.family((key: string) => {
       attempts: projection.attempts,
       nodes: projection.nodes,
       cache,
+      resolve: m,
+      locale,
     });
     return {
       status: state.status,
@@ -204,6 +211,9 @@ const threadFeedAtom = Atom.family((key: string) => {
           activeSince,
           runlessSince !== null,
           cache,
+          undefined,
+          m,
+          locale,
         ),
     };
   });

@@ -7,6 +7,7 @@ const ROOTS = [
   "apps/web/src",
   "apps/mobile/src",
   "apps/mobile-nitro/src",
+  "apps/tui/src",
   "packages/client-runtime/src",
 ];
 const RULE = "no-untranslated-copy";

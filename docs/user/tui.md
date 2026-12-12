@@ -59,7 +59,7 @@ Choose one in **Settings…** or with **Layout…** in the palette:
 
 ## Settings
 
-**Settings…** in the palette changes the layout, Nerd Font icons or plain characters, mouse support (from the next launch), desktop notifications, and **Vim mode**.
+**Settings…** in the palette changes the layout, Nerd Font icons or plain characters, mouse support (from the next launch), desktop notifications, **Vim mode**, and the **Language**. By default the terminal app follows your terminal's language (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, or `LANG`).
 
 With Vim mode on, **Esc** in the message box switches to normal mode: `h`/`j`/`k`/`l`, `w`, `b`, `0`, and `$` move; `x`, `dd`, `dw`, `cw`, `D`, and `C` delete; `i`, `a`, `I`, `A`, and `o` go back to typing. **Space** starts the leader in normal mode, and **Esc** again leaves the message box.
 

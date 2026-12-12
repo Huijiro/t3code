@@ -1,3 +1,4 @@
+import { t } from "gt-i18n";
 import {
   drawBox,
   type Frame,
@@ -20,10 +21,20 @@ export const spinner = (now: number) => SPINNER[Math.floor(now / SPIN_MS) % SPIN
 /** How long since `since`: 12s, 3m 05s, 1h 02m. */
 export function elapsed(since: string, now: number) {
   const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  if (seconds < 60) {
+    return t({ context: "elapsed time, seconds" })`${{ seconds: String(seconds) }}s`;
+  }
+  const totalMinutes = Math.floor(seconds / 60);
+  if (totalMinutes < 60) {
+    const minutes = String(totalMinutes);
+    const rest = String(seconds % 60).padStart(2, "0");
+    return t({
+      context: "elapsed time, minutes and seconds",
+    })`${{ minutes }}m ${{ seconds: rest }}s`;
+  }
+  const hours = String(Math.floor(totalMinutes / 60));
+  const minutes = String(totalMinutes % 60).padStart(2, "0");
+  return t({ context: "elapsed time, hours and minutes" })`${{ hours }}h ${{ minutes }}m`;
 }
 
 /** A raised background, a tint of the terminal's own; null until the terminal says what it is. */

@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { m, msg, type Msg, t } from "gt-i18n";
 import { partitionThreadList } from "@t3tools/client-runtime/state/thread-list";
 import { threadWokeAt, isThreadWokeUnseen } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -12,12 +13,12 @@ import { threadKey } from "./state.ts";
 
 export type SectionId = "pinned" | "active" | "working" | "snoozed" | "settled";
 
-const SECTION_LABELS: Record<SectionId, string> = {
-  pinned: "Pinned",
-  active: "Active",
-  working: "Working",
-  snoozed: "Snoozed",
-  settled: "Settled",
+const SECTION_LABELS: Record<SectionId, string | Msg> = {
+  pinned: msg({ context: "sidebar section of threads" })`Pinned`,
+  active: msg({ context: "sidebar section of threads" })`Active`,
+  working: msg({ context: "sidebar section of threads" })`Working`,
+  snoozed: msg({ context: "sidebar section of threads" })`Snoozed`,
+  settled: msg({ context: "sidebar section of threads" })`Settled`,
 };
 
 /** Sections that start collapsed, with their count showing. */
@@ -114,7 +115,7 @@ export function buildSidebar(input: {
     rows.push({
       kind: "section",
       key: "section:queued",
-      label: "Queued",
+      label: t({ context: "sidebar section of threads" })`Queued`,
       count: queued.length,
       collapsed,
     });
@@ -144,7 +145,7 @@ export function buildSidebar(input: {
     rows.push({
       kind: "section",
       key: sectionKey,
-      label: SECTION_LABELS[section],
+      label: m(SECTION_LABELS[section]),
       count: threads.length,
       collapsed,
     });

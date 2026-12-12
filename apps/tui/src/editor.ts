@@ -1,6 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the editor takes the terminal, so it runs synchronously
 import * as NodeChildProcess from "node:child_process";
 
+import { t } from "gt-i18n";
+
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
@@ -12,7 +14,7 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  */
 export function openInEditor(path: string): string | null {
   const editor = process.env.VISUAL || process.env.EDITOR || "vi";
-  if (process.listenerCount("SIGTSTP") === 0) return "This terminal can't be handed to an editor.";
+  if (process.listenerCount("SIGTSTP") === 0) return t`This terminal can't be handed to an editor.`;
   let error: string | null = null;
   const kill = process.kill;
   process.kill = ((pid: number, signal?: string | number) => {
@@ -24,7 +26,9 @@ export function openInEditor(path: string): string | null {
       stdio: "inherit",
     });
     if (result.error) error = result.error.message;
-    else if (result.status !== 0) error = `${editor} exited with ${result.status}`;
+    else if (result.status !== 0) {
+      error = t`${{ editor }} exited with ${{ status: String(result.status) }}`;
+    }
     // Thrown, the suspend takes the terminal back at once instead of waiting for SIGCONT.
     throw new Error("resumed");
   }) as typeof process.kill;

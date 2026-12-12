@@ -56,6 +56,7 @@ import {
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { resolveViewedImageAsset } from "@t3tools/client-runtime/work-log/presentation";
 import {
@@ -73,6 +74,7 @@ import {
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
+import { getLocale, m, msg, part, plural, select, t } from "gt-i18n";
 import {
   drawLines,
   type Frame,
@@ -138,6 +140,7 @@ import {
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
 import { openInEditor, openLink } from "./editor.ts";
+import { applyLanguage, SUPPORTED_LOCALES } from "./i18n/messages.ts";
 import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
 import { shortPaths } from "./links.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
@@ -149,6 +152,7 @@ import {
   connectPairingUrl,
   environmentProjects,
   feedAtom,
+  localeAtom,
   type FeedView,
   gitEnvironment,
   orchestrationEnvironment,
@@ -172,13 +176,15 @@ const randomHex = (bytes: number) =>
   ).join("");
 
 const RUNTIME_MODES: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }> = [
-  { mode: "approval-required", label: "Supervised" },
-  { mode: "auto-accept-edits", label: "Auto-accept edits" },
-  { mode: "auto", label: "Auto" },
-  { mode: "full-access", label: "Full access" },
+  { mode: "approval-required", label: msg("Supervised") },
+  { mode: "auto-accept-edits", label: msg("Auto-accept edits") },
+  { mode: "auto", label: msg("Auto") },
+  { mode: "full-access", label: msg("Full access") },
 ];
-const runtimeModeLabel = (mode: RuntimeMode) =>
-  RUNTIME_MODES.find((entry) => entry.mode === mode)?.label ?? mode;
+const runtimeModeLabel = (mode: RuntimeMode) => {
+  const label = RUNTIME_MODES.find((entry) => entry.mode === mode)?.label;
+  return label ? m(label) : mode;
+};
 
 const UNDO_WINDOW_MS = 5_000;
 const NOTICE_MS = 6_000;
@@ -205,6 +211,8 @@ interface NewThreadDraft {
   } | null;
 }
 
+type TargetAction = "settled" | "archived" | "snoozed" | "woke" | "pinned" | "unread";
+
 type Open =
   | { readonly kind: "thread"; readonly ref: ThreadRef }
   | { readonly kind: "draft" }
@@ -220,11 +228,11 @@ const keyOf = (thread: EnvironmentThreadShell) => threadKey(refOf(thread));
 function age(at: string | null, now: number) {
   if (!at) return "";
   const minutes = Math.floor((now - Date.parse(at)) / 60_000);
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
-  if (minutes < 60 * 24 * 14) return `${Math.floor(minutes / (60 * 24))}d`;
-  return `${Math.floor(minutes / (60 * 24 * 7))}w`;
+  if (minutes < 1) return t({ context: "compact time since, under a minute" })`now`;
+  if (minutes < 60) return t`${{ minutes: String(minutes) }}m`;
+  if (minutes < 60 * 24) return t`${{ hours: String(Math.floor(minutes / 60)) }}h`;
+  if (minutes < 60 * 24 * 14) return t`${{ days: String(Math.floor(minutes / (60 * 24))) }}d`;
+  return t`${{ weeks: String(Math.floor(minutes / (60 * 24 * 7))) }}w`;
 }
 
 function cut<const S extends ReadonlyArray<number>>(
@@ -306,11 +314,12 @@ const ENTRY_COMMANDS = [
   "tui.transcript.lineUp",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
-const LAYOUT_LABELS = {
-  default: "Sidebar and thread",
-  focus: "Focus: tabs, alt+1–9",
-  tiles: "Tiles: four threads, alt+arrows",
-} as const;
+const layoutLabel = (layout: TuiSettings["layout"]) =>
+  layout === "default"
+    ? t`Sidebar and thread`
+    : layout === "focus"
+      ? t`Focus: tabs, ${{ keys: "alt+1–9" }}`
+      : t`Tiles: four threads, ${{ keys: "alt+arrows" }}`;
 
 interface TranscriptView {
   readonly rows: number;
@@ -328,7 +337,15 @@ export function mountApp<A extends AppHandle>(
   let settings = readSettings();
   let redraw = () => {};
   const atoms = createAtomView(registry, () => redraw());
-  const feeds = createFeedRenderer();
+  // Its laid-out lines hold copy, so a language switch lays them out again.
+  let feeds = createFeedRenderer();
+  const showLanguage = (language: string) =>
+    applyLanguage(language).then(() => {
+      feeds = createFeedRenderer();
+      registry.set(localeAtom, getLocale());
+      redraw();
+    });
+  void showLanguage(settings.language);
   const outbox = createThreadOutbox(() => redraw());
   const drafts = createDraftStore();
   let savedDrafts = "";
@@ -624,13 +641,22 @@ export function mountApp<A extends AppHandle>(
   function workspaceLabel(draft: NewThreadDraft, resolved: ReturnType<typeof draftSettings>) {
     if (draft.pullRequest) {
       const pr = resolved.pullRequest;
-      return pr ? `PR #${pr.number} · ${pr.title}` : `PR ${draft.pullRequest.reference}`;
+      return pr
+        ? t`PR #${{ number: String(pr.number) }} · ${{ title: pr.title }}`
+        : t`PR ${{ reference: draft.pullRequest.reference }}`;
     }
     if (resolved.workspaceMode === "local") {
-      return resolved.isRepo === false ? "project folder (not Git)" : "this checkout";
+      return resolved.isRepo === false ? t`project folder (not Git)` : t`this checkout`;
     }
-    const base = resolved.baseBranch ?? "the current branch";
-    return `new worktree off ${base}${resolved.startFromOrigin ? ", fresh from the remote" : ""}`;
+    const base = resolved.baseBranch;
+    if (base === null) {
+      return resolved.startFromOrigin
+        ? t`new worktree off the current branch, fresh from the remote`
+        : t`new worktree off the current branch`;
+    }
+    return resolved.startFromOrigin
+      ? t`new worktree off ${{ base }}, fresh from the remote`
+      : t`new worktree off ${{ base }}`;
   }
 
   async function sendDraft(message: string, keepDrafting: boolean) {
@@ -638,16 +664,16 @@ export function mountApp<A extends AppHandle>(
     if (draft === null) return;
     if (parseSideChatCommand(message)) {
       ui.composer.set(DRAFT_KEY, message);
-      notice("Side chats start after the first message.");
+      notice(t`Side chats start after the first message.`);
       return;
     }
     const resolved = draftSettings(draft);
     if (draft.environmentId === null || resolved.project === null) {
-      notice("Choose a project first: leader o.");
+      notice(t`Choose a project first: ${{ shortcut: "leader o" }}.`);
       return;
     }
     if (resolved.model === null) {
-      notice("No model is available on this machine.");
+      notice(t`No model is available on this machine.`);
       return;
     }
     const environmentId = draft.environmentId;
@@ -656,7 +682,7 @@ export function mountApp<A extends AppHandle>(
       projectId: resolved.project.id,
       threadId: ThreadId.make(crypto.randomUUID()),
       messageId: MessageId.make(crypto.randomUUID()),
-      title: deriveThreadTitleSeed({ text: message, attachments: [] }),
+      title: deriveThreadTitleSeed({ text: message, attachments: [] }, m),
       ...(ui.images.get(DRAFT_KEY)?.length ? { images: ui.images.get(DRAFT_KEY) } : {}),
       text: message,
       modelSelection: resolved.model,
@@ -698,7 +724,7 @@ export function mountApp<A extends AppHandle>(
     }
     if (connected) void deliver(item);
     else {
-      notice("Queued: it starts when the machine is back.");
+      notice(t`Queued: it starts when the machine is back.`);
       if (!keepDrafting) focus("transcript");
     }
   }
@@ -714,7 +740,9 @@ export function mountApp<A extends AppHandle>(
       // Offline again: it waits for the next connection. Otherwise the machine refused it.
       if (connectedEnvironments.has(item.environmentId)) {
         outbox.update(item.threadId, { error });
-        notice(`"${truncate(item.title, 30)}" could not start · r retries it`);
+        notice(
+          t`"${{ title: truncate(item.title, 30) }}" could not start · ${{ shortcut: "r" }} retries it`,
+        );
       }
       redraw();
     };
@@ -734,10 +762,10 @@ export function mountApp<A extends AppHandle>(
         },
         { reportFailure: false },
       );
-      if (prepared._tag !== "Success") return refuse("The pull request could not be checked out.");
+      if (prepared._tag !== "Success") return refuse(t`The pull request could not be checked out.`);
       if (!prepared.value.worktreePath || !prepared.value.isOnPullRequestHead) {
         return refuse(
-          "The PR's worktree has local changes and could not move to the PR's head. Resolve them, then retry.",
+          t`The PR's worktree has local changes and could not move to the PR's head. Resolve them, then retry.`,
         );
       }
       checkout = { branch: prepared.value.branch, worktreePath: prepared.value.worktreePath };
@@ -747,7 +775,7 @@ export function mountApp<A extends AppHandle>(
     try {
       attachments = await uploadImages(item.images ?? []);
     } catch {
-      return refuse("An attached image could not be read anymore.");
+      return refuse(t`An attached image could not be read anymore.`);
     }
     const result = await runAtomCommand(
       registry,
@@ -803,7 +831,7 @@ export function mountApp<A extends AppHandle>(
       },
       { reportFailure: false },
     );
-    if (result._tag !== "Success") return refuse("The machine refused to start it.");
+    if (result._tag !== "Success") return refuse(t`The machine refused to start it.`);
     delivering.delete(item.threadId);
     started(item);
     redraw();
@@ -841,10 +869,10 @@ export function mountApp<A extends AppHandle>(
       const title = truncate(thread.title, 60);
       if (marker === "needs") {
         if (key !== openKey) {
-          ui.notice = `"${truncate(thread.title, 30)}" needs you · leader n goes there`;
+          ui.notice = t`"${{ title: truncate(thread.title, 30) }}" needs you · ${{ shortcut: "leader n" }} goes there`;
           ui.noticeAt = Date.now();
         }
-        if (settings.notifications) options.notifier?.send("T3 Code", `${title} needs you`);
+        if (settings.notifications) options.notifier?.send("T3 Code", t`${{ title }} needs you`);
       } else if (
         was === "working" &&
         (marker === null || marker === "done" || marker === "failed")
@@ -853,7 +881,7 @@ export function mountApp<A extends AppHandle>(
         if (settings.notifications)
           options.notifier?.send(
             "T3 Code",
-            `${title} ${marker === "failed" ? "failed" : "finished"}`,
+            marker === "failed" ? t`${{ title }} failed` : t`${{ title }} finished`,
           );
       }
     }
@@ -880,7 +908,7 @@ export function mountApp<A extends AppHandle>(
   function retryQueued(item: QueuedThread) {
     outbox.update(item.threadId, { error: null });
     if (connectedEnvironments.has(item.environmentId)) void deliver({ ...item, error: null });
-    else notice("It starts when the machine is back.");
+    else notice(t`It starts when the machine is back.`);
   }
 
   /** Back into a draft with its settings and text, out of the queue. */
@@ -903,23 +931,25 @@ export function mountApp<A extends AppHandle>(
     outbox.remove(item.threadId);
     ui.open = null;
     ui.undo = {
-      label: `Discarded "${truncate(item.title, 30)}"`,
+      label: t`Discarded "${{ title: truncate(item.title, 30) }}"`,
       at: Date.now(),
       run: async () => outbox.add(item),
     };
-    notice(`Discarded "${truncate(item.title, 30)}" · leader u undoes`);
+    notice(
+      t`Discarded "${{ title: truncate(item.title, 30) }}" · ${{ shortcut: "leader u" }} undoes`,
+    );
   }
 
   /** Why `thread` can't start a side chat, or null: they don't nest, and need a server that forks. */
   function sideChatUnavailable(thread: EnvironmentThreadShell): string | null {
-    if (thread.lineage.sideChat) return "Side chats can't start side chats.";
+    if (thread.lineage.sideChat) return t`Side chats can't start side chats.`;
     if (thread.lineage.relationshipToParent === "subagent") {
-      return "Subagent threads can't start side chats.";
+      return t`Subagent threads can't start side chats.`;
     }
     const capabilities = config(thread.environmentId)?.environment.capabilities;
-    if (!capabilities) return "Side chats aren't ready yet. Try again in a moment.";
+    if (!capabilities) return t`Side chats aren't ready yet. Try again in a moment.`;
     if (capabilities.sideChats !== true) {
-      return "Update this machine's T3 Code server to use side chats.";
+      return t`Update this machine's ${{ product: "T3 Code" }} server to use side chats.`;
     }
     return null;
   }
@@ -940,13 +970,13 @@ export function mountApp<A extends AppHandle>(
 
   function sideChatsPicker() {
     const thread = openThread();
-    if (!thread) return notice("Open a thread first.");
+    if (!thread) return notice(t`Open a thread first.`);
     const chats = sideChatsOfOpen();
     if (chats.length === 0) {
-      return notice("No side chats yet. Send /btw and a question to start one.");
+      return notice(t`No side chats yet. Send ${{ command: "/btw" }} and a question to start one.`);
     }
     ui.picker = openPicker(
-      "Side chats",
+      t`Side chats`,
       chats.map((chat) => ({ value: keyOf(chat), label: chat.title })),
       (value) => {
         const chat = chats.find((each) => keyOf(each) === value);
@@ -968,16 +998,16 @@ export function mountApp<A extends AppHandle>(
     };
     const unavailable = sideChatUnavailable(thread);
     if (unavailable) return restore(unavailable);
-    if (!prompt) return restore("Type the question after /btw, then send it.");
+    if (!prompt) return restore(t`Type the question after ${{ command: "/btw" }}, then send it.`);
     let attachments: Awaited<ReturnType<typeof uploadImages>> = [];
     try {
       attachments = await uploadImages(ui.images.get(draftKey) ?? []);
     } catch {
-      return restore("An attached image could not be read; the side chat was not started.");
+      return restore(t`An attached image could not be read; the side chat was not started.`);
     }
     const environmentId = thread.environmentId;
     const targetThreadId = ThreadId.make(crypto.randomUUID());
-    notice("Starting a side chat…");
+    notice(t`Starting a side chat…`);
     const fork = await runAtomCommand(
       registry,
       threadEnvironment.forkSideChat,
@@ -987,12 +1017,13 @@ export function mountApp<A extends AppHandle>(
           commandId: CommandId.make(crypto.randomUUID()),
           sourceThreadId: thread.id,
           targetThreadId,
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- the stored thread title, English as web names it
           title: "Side chat",
         },
       },
       { reportFailure: false },
     );
-    if (fork._tag !== "Success") return restore("Could not start a side chat.");
+    if (fork._tag !== "Success") return restore(t`Could not start a side chat.`);
     ui.images.delete(draftKey);
     const turn = await runAtomCommand(
       registry,
@@ -1008,7 +1039,7 @@ export function mountApp<A extends AppHandle>(
             attachments,
           },
           modelSelection: ui.heldSwitches.get(draftKey) ?? thread.modelSelection,
-          titleSeed: deriveThreadTitleSeed({ text: prompt, attachments: [] }),
+          titleSeed: deriveThreadTitleSeed({ text: prompt, attachments: [] }, m),
           runtimeMode: thread.runtimeMode,
           interactionMode: "default",
           createdAt: new Date().toISOString(),
@@ -1025,12 +1056,14 @@ export function mountApp<A extends AppHandle>(
         { environmentId, input: { threadId: targetThreadId, onlyIfUnused: true } },
         { reportFailure: false },
       );
-      return restore("The side chat was created, but the question was not sent.");
+      return restore(t`The side chat was created, but the question was not sent.`);
     }
     ui.side = { environmentId, threadId: targetThreadId };
     ui.rightTab = "subagent";
     focus(SIDE_COMPOSER_ID);
-    notice("Side chat started beside the thread. Leader b lists its side chats.");
+    notice(
+      t`Side chat started beside the thread. ${{ shortcut: "Leader b" }} lists its side chats.`,
+    );
     redraw();
   }
 
@@ -1058,7 +1091,7 @@ export function mountApp<A extends AppHandle>(
       attachments = await uploadImages(images);
     } catch {
       if (!ui.composer.get(draftKey)) ui.composer.set(draftKey, message);
-      notice("An attached image could not be read; the message was not sent.");
+      notice(t`An attached image could not be read; the message was not sent.`);
       return;
     }
     ui.images.delete(draftKey);
@@ -1076,7 +1109,7 @@ export function mountApp<A extends AppHandle>(
         interactionMode: thread.interactionMode,
       },
     });
-    if (result._tag !== "Success") notice("The message was not sent.");
+    if (result._tag !== "Success") notice(t`The message was not sent.`);
   }
 
   async function interrupt() {
@@ -1086,7 +1119,7 @@ export function mountApp<A extends AppHandle>(
       environmentId: thread.environmentId,
       input: { threadId: thread.id },
     });
-    notice(result._tag === "Success" ? "Interrupted." : "Interrupting failed.");
+    notice(result._tag === "Success" ? t`Interrupted.` : t`Interrupting failed.`);
   }
 
   /** The threads a leader action applies to: marked rows, the highlighted row or group, or the open thread. */
@@ -1110,51 +1143,85 @@ export function mountApp<A extends AppHandle>(
     const chosen = targets();
     const thread = chosen[0];
     if (!thread) {
-      notice("No thread here.");
+      notice(t`No thread here.`);
       return;
     }
     const many = chosen.length > 1;
     const one = (detail?: string) =>
-      many ? { unavailable: "Acts on one thread" } : detail ? { detail } : {};
+      many ? { unavailable: t`Acts on one thread` } : detail ? { detail } : {};
     const section = sidebarRows.find((row) => row.kind === "thread" && row.shell === thread) as
       | Extract<SidebarRow, { kind: "thread" }>
       | undefined;
     const path =
       thread.worktreePath ?? project(thread.environmentId, thread.projectId)?.workspaceRoot;
     const items: PickerItem[] = [
-      { value: "rename", label: "Rename…", ...one() },
+      { value: "rename", label: t`Rename…`, ...one() },
       {
         value: "regenerate",
-        label: thread.titleRegeneration != null ? "Regenerating title…" : "Regenerate title",
-        ...(thread.titleRegeneration != null ? { unavailable: "Already under way" } : one()),
+        label: thread.titleRegeneration != null ? t`Regenerating title…` : t`Regenerate title`,
+        ...(thread.titleRegeneration != null ? { unavailable: t`Already under way` } : one()),
       },
-      { value: "pin", label: thread.pinnedAt != null ? "Unpin" : "Pin" },
+      {
+        value: "pin",
+        label:
+          thread.pinnedAt != null ? t({ context: "verb" })`Unpin` : t({ context: "verb" })`Pin`,
+      },
       section?.section === "settled"
-        ? { value: "wake", label: "Un-settle" }
-        : { value: "settle", label: "Settle" },
+        ? { value: "wake", label: t({ context: "verb, a thread" })`Un-settle` }
+        : { value: "settle", label: t({ context: "verb, a thread" })`Settle` },
       section?.section === "snoozed"
-        ? { value: "wake", label: "Wake" }
-        : { value: "snooze", label: "Snooze…" },
-      { value: "unread", label: "Mark unread" },
+        ? { value: "wake", label: t({ context: "verb, a snoozed thread" })`Wake` }
+        : { value: "snooze", label: t({ context: "verb" })`Snooze…` },
+      { value: "unread", label: t`Mark unread` },
       ...(groupsEnabled(thread.environmentId)
-        ? [{ value: "group", label: thread.group ? "Move to group…" : "Add to group…" }]
+        ? [{ value: "group", label: thread.group ? t`Move to group…` : t`Add to group…` }]
         : []),
-      { value: "copy-id", label: "Copy thread ID", group: "Copy", ...one(thread.id) },
+      {
+        value: "copy-id",
+        label: t`Copy thread ID`,
+        group: t({ context: "menu heading" })`Copy`,
+        ...one(thread.id),
+      },
       ...(thread.branch
-        ? [{ value: "copy-branch", label: "Copy branch", group: "Copy", ...one(thread.branch) }]
+        ? [
+            {
+              value: "copy-branch",
+              label: t`Copy branch`,
+              group: t({ context: "menu heading" })`Copy`,
+              ...one(thread.branch),
+            },
+          ]
         : []),
       ...(path
-        ? [{ value: "copy-path", label: "Copy path", group: "Copy", ...one(shortPaths(path)) }]
+        ? [
+            {
+              value: "copy-path",
+              label: t`Copy path`,
+              group: t({ context: "menu heading" })`Copy`,
+              ...one(shortPaths(path)),
+            },
+          ]
         : []),
-      { value: "archive", label: "Archive", group: "Remove" },
-      { value: "delete", label: "Delete…", group: "Remove" },
+      {
+        value: "archive",
+        label: t({ context: "verb" })`Archive`,
+        group: t({ context: "menu heading" })`Remove`,
+      },
+      {
+        value: "delete",
+        label: t({ context: "verb" })`Delete…`,
+        group: t({ context: "menu heading" })`Remove`,
+      },
     ];
     const copy = (text: string) => {
       app!.frame.copy(text);
-      notice(`Copied ${text}`);
+      notice(t`Copied ${{ text }}`);
     };
+    const count = chosen.length;
     ui.picker = openPicker(
-      many ? `${chosen.length} threads` : truncate(thread.title, 50),
+      many
+        ? t`${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}`
+        : truncate(thread.title, 50),
       items,
       (value) => {
         switch (value) {
@@ -1171,7 +1238,7 @@ export function mountApp<A extends AppHandle>(
           case "snooze":
             return snooze();
           case "unread":
-            return void forEachTarget("Marked unread", (target) =>
+            return void forEachTarget("unread", (target) =>
               command(threadEnvironment.markUnread, target, {}),
             );
           case "group":
@@ -1192,14 +1259,14 @@ export function mountApp<A extends AppHandle>(
   }
 
   function renamePicker(thread: EnvironmentThreadShell) {
-    ui.picker = openPicker("Rename · type the new title", [], () => {}, undefined, {
+    ui.picker = openPicker(t`Rename · type the new title`, [], () => {}, undefined, {
       filter: thread.title,
       create: {
-        label: (text) => `Rename to "${text}"`,
+        label: (text) => t`Rename to "${{ text }}"`,
         run: (text) => {
           if (!text || text === thread.title) return;
           void command(threadEnvironment.updateMetadata, thread, { title: text }).then((result) => {
-            if (result._tag !== "Success") notice("Renaming the thread failed.");
+            if (result._tag !== "Success") notice(t`Renaming the thread failed.`);
           });
         },
       },
@@ -1207,19 +1274,20 @@ export function mountApp<A extends AppHandle>(
   }
 
   async function regenerateTitle(thread: EnvironmentThreadShell) {
-    notice("Regenerating the title…");
+    notice(t`Regenerating the title…`);
     const result = await command(threadEnvironment.regenerateTitle, thread, {});
-    notice(result._tag === "Success" ? "Title regenerated." : "Regenerating the title failed.");
+    notice(result._tag === "Success" ? t`Title regenerated.` : t`Regenerating the title failed.`);
   }
 
   function confirmDelete(chosen: ReadonlyArray<EnvironmentThreadShell>) {
-    const subject =
-      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 40)}"` : `${chosen.length} threads`;
+    const count = chosen.length;
     ui.picker = openPicker(
-      `Delete ${subject}? Its history is cleared for good.`,
+      count === 1
+        ? t`Delete "${{ title: truncate(chosen[0]!.title, 40) }}"? Its history is cleared for good.`
+        : t`Delete ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}? Its history is cleared for good.`,
       [
-        { value: "keep", label: "Keep" },
-        { value: "delete", label: "Delete" },
+        { value: "keep", label: t({ context: "verb, answer to delete" })`Keep` },
+        { value: "delete", label: t({ context: "verb" })`Delete` },
       ],
       async (value) => {
         if (value !== "delete") return;
@@ -1228,7 +1296,11 @@ export function mountApp<A extends AppHandle>(
         );
         const failed = results.filter((result) => result._tag !== "Success").length;
         ui.marked.clear();
-        notice(failed > 0 ? `${failed} of ${chosen.length} could not be deleted.` : "Deleted.");
+        notice(
+          failed > 0
+            ? t`${{ failed: String(failed) }} of ${{ total: String(count) }} could not be deleted.`
+            : t`Deleted.`,
+        );
       },
     );
   }
@@ -1249,7 +1321,12 @@ export function mountApp<A extends AppHandle>(
     );
     ui.marked.clear();
     const failed = results.filter((result) => result._tag !== "Success").length;
-    if (failed > 0) notice(`${failed} of ${chosen.length} threads could not be updated.`);
+    if (failed > 0) {
+      const count = chosen.length;
+      notice(
+        t`${{ failed: String(failed) }} of ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })} could not be updated.`,
+      );
+    }
   }
 
   /** Every group by name; typing a name a group has joins it, since two groups with one name are hard to tell apart. */
@@ -1272,14 +1349,14 @@ export function mountApp<A extends AppHandle>(
     const draft = ui.open?.kind === "draft" && !isFocused("sidebar") ? ui.draft : null;
     if (draft) {
       if (!groupsEnabled(draft.environmentId)) {
-        notice("Thread groups are off on this machine. Turn them on in Settings.");
+        notice(t`Thread groups are off on this machine. Turn them on in Settings.`);
         return;
       }
       ui.picker = openPicker(
-        "Start the thread in",
+        t`Start the thread in`,
         [
           ...allGroups().map((group) => ({ value: group.id, label: group.name })),
-          { value: "", label: "No group" },
+          { value: "", label: t`No group` },
         ],
         (id) => {
           draft.group = allGroups().find((group) => group.id === id) ?? null;
@@ -1287,7 +1364,7 @@ export function mountApp<A extends AppHandle>(
         draft.group?.id ?? "",
         {
           create: {
-            label: (name) => `New group "${name}"`,
+            label: (name) => t`New group "${{ name }}"`,
             run: (name) => (draft.group = groupNamed(name)),
           },
         },
@@ -1296,34 +1373,35 @@ export function mountApp<A extends AppHandle>(
     }
     const chosen = targets();
     if (chosen.length === 0) {
-      notice("No thread here.");
+      notice(t`No thread here.`);
       return;
     }
     if (!chosen.every((thread) => groupsEnabled(thread.environmentId))) {
-      notice("Thread groups are off on this machine. Turn them on in Settings.");
+      notice(t`Thread groups are off on this machine. Turn them on in Settings.`);
       return;
     }
     const shared = chosen[0]!.group;
     const one = shared && chosen.every((thread) => thread.group?.id === shared.id) ? shared : null;
-    const subject =
-      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 30)}"` : `${chosen.length} threads`;
+    const count = chosen.length;
     const items: PickerItem[] = [
       ...allGroups()
         .filter((group) => chosen.some((thread) => thread.group?.id !== group.id))
-        .map((group) => ({ value: `join:${group.id}`, label: `Move to ${group.name}` })),
+        .map((group) => ({ value: `join:${group.id}`, label: t`Move to ${{ name: group.name }}` })),
       ...(chosen.some((thread) => thread.group)
-        ? [{ value: "remove", label: "Remove from group" }]
+        ? [{ value: "remove", label: t`Remove from group` }]
         : []),
       ...(one
         ? [
-            { value: "rename", label: `Rename "${one.name}"…` },
-            { value: "ungroup", label: `Ungroup "${one.name}"` },
-            { value: "new", label: `New thread in "${one.name}"` },
+            { value: "rename", label: t`Rename "${{ name: one.name }}"…` },
+            { value: "ungroup", label: t`Ungroup "${{ name: one.name }}"` },
+            { value: "new", label: t`New thread in "${{ name: one.name }}"` },
           ]
         : []),
     ];
     ui.picker = openPicker(
-      `Group ${subject} · type a name for a new group`,
+      count === 1
+        ? t`Group "${{ title: truncate(chosen[0]!.title, 30) }}" · type a name for a new group`
+        : t`Group ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })} · type a name for a new group`,
       items,
       (value) => {
         if (value.startsWith("join:")) {
@@ -1346,10 +1424,10 @@ export function mountApp<A extends AppHandle>(
             group: one,
           };
         } else if (value === "rename" && one) {
-          ui.picker = openPicker(`Rename "${one.name}"`, [], () => {}, undefined, {
+          ui.picker = openPicker(t`Rename "${{ name: one.name }}"`, [], () => {}, undefined, {
             filter: one.name,
             create: {
-              label: (name) => `Rename to "${name}"`,
+              label: (name) => t`Rename to "${{ text: name }}"`,
               run: (name) =>
                 void setGroups(
                   threads.filter((thread) => thread.group?.id === one.id),
@@ -1366,7 +1444,7 @@ export function mountApp<A extends AppHandle>(
             const existing = allGroups().find(
               (group) => group.name.toLowerCase() === name.toLowerCase(),
             );
-            return existing ? `Move to ${existing.name}` : `New group "${name}"`;
+            return existing ? t`Move to ${{ name: existing.name }}` : t`New group "${{ name }}"`;
           },
           run: (name) => void setGroups(chosen, groupNamed(name)),
         },
@@ -1392,35 +1470,44 @@ export function mountApp<A extends AppHandle>(
     else beginDraft();
   }
 
+  /** What a thread action did, as a whole sentence about its threads. */
+  function targetsDone(action: TargetAction, chosen: ReadonlyArray<EnvironmentThreadShell>) {
+    const count = chosen.length;
+    return count === 1
+      ? t`${select({ action }, { settled: "Settled", archived: "Archived", snoozed: "Snoozed", woke: "Woke", pinned: "Pinned or unpinned", unread: "Marked unread", other: "" })} "${{ title: truncate(chosen[0]!.title, 30) }}"`
+      : t`${select({ action }, { settled: "Settled", archived: "Archived", snoozed: "Snoozed", woke: "Woke", pinned: "Pinned or unpinned", unread: "Marked unread", other: "" })} ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}`;
+  }
+
   async function forEachTarget(
-    label: string,
+    action: TargetAction,
     act: (thread: EnvironmentThreadShell) => Promise<{ readonly _tag: string }>,
     undo?: (thread: EnvironmentThreadShell) => Promise<unknown>,
     advances = false,
   ) {
     const chosen = targets();
     if (chosen.length === 0) {
-      notice("No thread here.");
+      notice(t`No thread here.`);
       return;
     }
     if (advances) advanceFrom(chosen);
     const results = await Promise.all(chosen.map(act));
     const failed = results.filter((result) => result._tag !== "Success").length;
     ui.marked.clear();
-    const subject =
-      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 30)}"` : `${chosen.length} threads`;
     if (failed > 0) {
-      notice(`${label} failed for ${failed} of ${chosen.length}.`);
+      notice(
+        t`${select({ action }, { settled: "Settled", archived: "Archived", snoozed: "Snoozed", woke: "Woke", pinned: "Pinned or unpinned", unread: "Marked unread", other: "" })} failed for ${{ failed: String(failed) }} of ${{ total: String(chosen.length) }}.`,
+      );
       return;
     }
+    const done = targetsDone(action, chosen);
     if (undo) {
       ui.undo = {
-        label: `${label} ${subject}`,
+        label: done,
         at: Date.now(),
         run: () => Promise.all(chosen.map(undo)),
       };
-      notice(`${label} ${subject} · leader u undoes`);
-    } else notice(`${label} ${subject}`);
+      notice(`${done} · ${t`${{ shortcut: "leader u" }} undoes`}`);
+    } else notice(done);
   }
 
   function command<I extends { readonly threadId: ThreadId }, A, E>(
@@ -1436,7 +1523,7 @@ export function mountApp<A extends AppHandle>(
 
   const settle = () =>
     forEachTarget(
-      "Settled",
+      "settled",
       (thread) => command(threadEnvironment.settle, thread, {}),
       (thread) => command(threadEnvironment.unsettle, thread, { reason: "user" }),
       true,
@@ -1444,7 +1531,7 @@ export function mountApp<A extends AppHandle>(
 
   const archive = () =>
     forEachTarget(
-      "Archived",
+      "archived",
       (thread) => command(threadEnvironment.archive, thread, {}),
       (thread) => command(threadEnvironment.unarchive, thread, {}),
       true,
@@ -1454,13 +1541,13 @@ export function mountApp<A extends AppHandle>(
     const chosen = targets();
     const first = chosen[0];
     if (!first) {
-      notice("No thread here.");
+      notice(t`No thread here.`);
       return;
     }
     const configured = config(first.environmentId)?.settings.snoozePresets;
-    const presets = resolveSnoozePresets(new Date(), configured ? { presets: configured } : {});
+    const presets = resolveSnoozePresets(new Date(), configured ? { presets: configured } : {}, m);
     ui.picker = openPicker(
-      "Snooze until",
+      t`Snooze until`,
       presets.map((preset) => ({
         value: preset.snoozedUntil,
         label: preset.label,
@@ -1468,7 +1555,7 @@ export function mountApp<A extends AppHandle>(
       })),
       (snoozedUntil) =>
         void forEachTarget(
-          "Snoozed",
+          "snoozed",
           (thread) => command(threadEnvironment.snooze, thread, { snoozedUntil }),
           (thread) => command(threadEnvironment.unsnooze, thread, { reason: "user" }),
           true,
@@ -1477,7 +1564,7 @@ export function mountApp<A extends AppHandle>(
   }
 
   const wake = () =>
-    forEachTarget("Woke", (thread) =>
+    forEachTarget("woke", (thread) =>
       thread.snoozedUntil !== null
         ? command(threadEnvironment.unsnooze, thread, { reason: "user" })
         : command(threadEnvironment.unsettle, thread, { reason: "user" }),
@@ -1485,7 +1572,7 @@ export function mountApp<A extends AppHandle>(
 
   const pin = () =>
     forEachTarget(
-      "Pinned or unpinned",
+      "pinned",
       (thread) =>
         thread.pinnedAt === null
           ? command(threadEnvironment.pin, thread, {})
@@ -1500,11 +1587,11 @@ export function mountApp<A extends AppHandle>(
     const last = ui.undo;
     ui.undo = null;
     if (!last || Date.now() - last.at > UNDO_WINDOW_MS) {
-      notice("Nothing to undo.");
+      notice(t`Nothing to undo.`);
       return;
     }
     await last.run();
-    notice(`Undid: ${last.label}`);
+    notice(t`Undid: ${{ action: last.label }}`);
   }
 
   /** Requests first, then failures, then finished turns you haven't seen. */
@@ -1520,7 +1607,7 @@ export function mountApp<A extends AppHandle>(
       .sort((a, b) => rank(a) - rank(b));
     const next = candidates[0];
     if (next) show(next);
-    else notice("Nothing needs you.");
+    else notice(t`Nothing needs you.`);
   }
 
   function modelPicker() {
@@ -1536,13 +1623,13 @@ export function mountApp<A extends AppHandle>(
         value: option.key,
         label: option.label,
         group: group.providerLabel,
-        ...(option.isDefault ? { detail: "default" } : {}),
+        ...(option.isDefault ? { detail: t({ context: "the default model" })`default` } : {}),
       })),
     );
     const currentKey = findModelOption(serverConfig, options, current)?.key;
     const pick = (key: string) => options.find((candidate) => candidate.key === key);
     ui.picker = openPicker(
-      "Model",
+      t`Model`,
       items,
       (key) => {
         const option = pick(key);
@@ -1552,7 +1639,7 @@ export function mountApp<A extends AppHandle>(
       currentKey,
       {
         tab: {
-          hint: "options",
+          hint: t({ context: "hint, opens a model's options" })`options`,
           run: (key) => {
             const option = pick(key);
             if (option) {
@@ -1578,17 +1665,18 @@ export function mountApp<A extends AppHandle>(
         detail:
           descriptor.type === "boolean"
             ? descriptor.currentValue
-              ? "on"
-              : "off"
+              ? t({ context: "a setting's state" })`on`
+              : t({ context: "a setting's state" })`off`
             : (descriptor.options.find((choice) => choice.id === descriptor.currentValue)?.label ??
-              "default"),
+              t({ context: "a setting's value" })`default`),
       }));
     if (descriptors().length === 0) {
-      notice(`${option.shortName} has no options.`);
+      notice(t`${{ model: option.shortName }} has no options.`);
       return;
     }
     const picker = openPicker(
-      `${option.shortName} options`,
+      t`${{ model: option.shortName }} options`,
+
       items(),
       () => applyModel(option, selection),
       undefined,
@@ -1625,16 +1713,16 @@ export function mountApp<A extends AppHandle>(
       return;
     }
     ui.picker = openPicker(
-      `Switch "${truncate(thread.title, 30)}" to ${option.providerLabel}?`,
+      t`Switch "${{ title: truncate(thread.title, 30) }}" to ${{ provider: option.providerLabel }}?`,
       [
-        { value: "yes", label: running ? "Switch when this run ends" : "Switch provider" },
-        { value: "no", label: "Keep the current provider" },
+        { value: "yes", label: running ? t`Switch when this run ends` : t`Switch provider` },
+        { value: "no", label: t`Keep the current provider` },
       ],
       (answer) => {
         if (answer !== "yes") return;
         if (running) {
           ui.heldSwitches.set(keyOf(thread), selection);
-          notice(`Switches to ${option.label} when this run ends.`);
+          notice(t`Switches to ${{ model: option.label }} when this run ends.`);
         } else void setModel(thread, selection);
       },
     );
@@ -1642,7 +1730,7 @@ export function mountApp<A extends AppHandle>(
 
   async function setModel(thread: EnvironmentThreadShell, modelSelection: ModelSelection) {
     const result = await command(threadEnvironment.setModelSelection, thread, { modelSelection });
-    notice(result._tag === "Success" ? "" : "Changing the model failed.");
+    notice(result._tag === "Success" ? "" : t`Changing the model failed.`);
   }
 
   function runModePicker() {
@@ -1660,11 +1748,11 @@ export function mountApp<A extends AppHandle>(
     const current = thread?.runtimeMode ?? (draft ? draftSettings(draft).runtimeMode : undefined);
     const items = RUNTIME_MODES.flatMap(({ mode, label }): PickerItem[] => {
       if (option?.supportedRuntimeModes && !option.supportedRuntimeModes.includes(mode)) return [];
-      const denial = managedRuntimeModeDenial(serverConfig?.managedPolicy, mode);
-      return [{ value: mode, label, ...(denial ? { unavailable: denial } : {}) }];
+      const denial = managedRuntimeModeDenial(serverConfig?.managedPolicy, mode, m);
+      return [{ value: mode, label: m(label), ...(denial ? { unavailable: denial } : {}) }];
     });
     ui.picker = openPicker(
-      "Run mode",
+      t`Run mode`,
       items,
       (value) => {
         const runtimeMode = value as RuntimeMode;
@@ -1674,7 +1762,7 @@ export function mountApp<A extends AppHandle>(
         }
         if (thread) {
           void command(threadEnvironment.setRuntimeMode, thread, { runtimeMode }).then((result) =>
-            notice(result._tag === "Success" ? "" : "Changing the run mode failed."),
+            notice(result._tag === "Success" ? "" : t`Changing the run mode failed.`),
           );
         }
       },
@@ -1693,7 +1781,7 @@ export function mountApp<A extends AppHandle>(
     if (!thread) return;
     const interactionMode = thread.interactionMode === "plan" ? "default" : "plan";
     void command(threadEnvironment.setInteractionMode, thread, { interactionMode }).then((result) =>
-      notice(result._tag === "Success" ? "" : "Changing plan mode failed."),
+      notice(result._tag === "Success" ? "" : t`Changing plan mode failed.`),
     );
   }
 
@@ -1702,7 +1790,7 @@ export function mountApp<A extends AppHandle>(
     if (!draft) return;
     const projects = registry.get(environmentProjects.projectsAtom);
     ui.picker = openPicker(
-      "Project",
+      t`Project`,
       projects.map((candidate) => ({
         value: JSON.stringify([candidate.environmentId, candidate.id]),
         label: candidate.title,
@@ -1724,7 +1812,7 @@ export function mountApp<A extends AppHandle>(
 
   function openDraft() {
     if (ui.open?.kind === "draft" && ui.draft !== null) return ui.draft;
-    notice("Draft settings apply to a new thread: leader c starts one.");
+    notice(t`Draft settings apply to a new thread: ${{ shortcut: "leader c" }} starts one.`);
     return null;
   }
 
@@ -1756,7 +1844,7 @@ export function mountApp<A extends AppHandle>(
     items: (value: A) => ReadonlyArray<PickerItem>,
     failed: string,
   ) {
-    picker.items = [{ value: "", label: "Loading…", unavailable: "Loading" }, ...picker.items];
+    picker.items = [{ value: "", label: t`Loading…`, unavailable: t`Loading` }, ...picker.items];
     const kept = picker.items.slice(1);
     let release: (() => void) | null = null;
     const check = () => {
@@ -1783,26 +1871,28 @@ export function mountApp<A extends AppHandle>(
     const resolved = draftSettings(draft);
     const inWorktree = resolved.workspaceMode === "worktree";
     const worktreeOnly = draft.pullRequest
-      ? { unavailable: "The pull request decides" }
+      ? { unavailable: t`The pull request decides` }
       : inWorktree
         ? {}
-        : { unavailable: "Only for a new worktree" };
+        : { unavailable: t`Only for a new worktree` };
+    const on = (value: boolean) =>
+      value ? t({ context: "a setting's state" })`on` : t({ context: "a setting's state" })`off`;
     const again = (value: string) => draftSettingsMenu(value);
     const items: Array<PickerItem & { readonly run: () => void }> = [
       {
         value: "project",
-        label: "Project",
-        detail: resolved.project?.title ?? "none",
+        label: t`Project`,
+        detail: resolved.project?.title ?? t({ context: "no project chosen" })`none`,
         run: projectPicker,
       },
       {
         value: "workspace",
-        label: "Workspace",
-        detail: inWorktree ? "new worktree" : "this checkout",
+        label: t`Workspace`,
+        detail: inWorktree ? t`new worktree` : t`this checkout`,
         ...(draft.pullRequest
-          ? { unavailable: "The pull request decides" }
+          ? { unavailable: t`The pull request decides` }
           : resolved.isRepo === false
-            ? { unavailable: "Not a Git repository" }
+            ? { unavailable: t`Not a Git repository` }
             : {}),
         run: () => {
           draft.workspaceMode = inWorktree ? "local" : "worktree";
@@ -1811,15 +1901,15 @@ export function mountApp<A extends AppHandle>(
       },
       {
         value: "base",
-        label: "Base branch",
-        detail: resolved.baseBranch ?? "current branch",
+        label: t`Base branch`,
+        detail: resolved.baseBranch ?? t`current branch`,
         ...worktreeOnly,
         run: branchPicker,
       },
       {
         value: "origin",
-        label: "Start from remote",
-        detail: resolved.startFromOrigin ? "on" : "off",
+        label: t`Start from remote`,
+        detail: on(resolved.startFromOrigin),
         ...worktreeOnly,
         run: () => {
           draft.startFromOrigin = !resolved.startFromOrigin;
@@ -1829,25 +1919,25 @@ export function mountApp<A extends AppHandle>(
       draft.pullRequest
         ? {
             value: "pr",
-            label: "Drop the pull request",
+            label: t`Drop the pull request`,
             detail: workspaceLabel(draft, resolved),
             run: () => {
               draft.pullRequest = null;
               again("pr");
             },
           }
-        : { value: "pr", label: "From a pull request…", run: pullRequestPicker },
-      { value: "model", label: "Model…", run: modelPicker },
+        : { value: "pr", label: t`From a pull request…`, run: pullRequestPicker },
+      { value: "model", label: t`Model…`, run: modelPicker },
       {
         value: "mode",
-        label: "Run mode…",
+        label: t`Run mode…`,
         detail: runtimeModeLabel(resolved.runtimeMode),
         run: runModePicker,
       },
       {
         value: "plan",
-        label: "Plan mode",
-        detail: draft.interactionMode === "plan" ? "on" : "off",
+        label: t`Plan mode`,
+        detail: on(draft.interactionMode === "plan"),
         run: () => {
           togglePlan();
           again("plan");
@@ -1855,7 +1945,7 @@ export function mountApp<A extends AppHandle>(
       },
     ];
     ui.picker = openPicker(
-      "New thread",
+      t`New thread`,
       items,
       (value) => items.find((item) => item.value === value)?.run(),
       selected,
@@ -1868,7 +1958,7 @@ export function mountApp<A extends AppHandle>(
     if (!draft || !target) return;
     const resolved = draftSettings(draft);
     const picker = openPicker(
-      "Base branch",
+      t`Base branch`,
       [],
       (name) => {
         draft.baseBranch = name;
@@ -1877,7 +1967,7 @@ export function mountApp<A extends AppHandle>(
       resolved.baseBranch ?? undefined,
       {
         create: {
-          label: (name) => `Use "${name}"`,
+          label: (name) => t`Use "${{ name }}"`,
           run: (name) => {
             draft.baseBranch = name;
             draftSettingsMenu("base");
@@ -1897,14 +1987,14 @@ export function mountApp<A extends AppHandle>(
           value: ref.name,
           label: ref.name,
           ...(ref.current
-            ? { detail: "current" }
+            ? { detail: t({ context: "the checked-out branch" })`current` }
             : ref.isDefault
-              ? { detail: "default" }
+              ? { detail: t({ context: "the default branch" })`default` }
               : ref.worktreePath
                 ? { detail: shortPaths(ref.worktreePath) }
                 : {}),
         })),
-      "Couldn't read the branches",
+      t`Couldn't read the branches`,
     );
   }
 
@@ -1913,7 +2003,7 @@ export function mountApp<A extends AppHandle>(
     const draft = ui.open?.kind === "draft" ? ui.draft : null;
     const target = draft ? project(draft.environmentId, draft.projectId) : startingProject();
     if (!target) {
-      notice("Open a project first: a pull request belongs to one.");
+      notice(t`Open a project first: a pull request belongs to one.`);
       return;
     }
     const start = (reference: string, metadata: PullRequestContextMetadata | null) => {
@@ -1926,7 +2016,7 @@ export function mountApp<A extends AppHandle>(
       ui.draft!.baseBranch = null;
     };
     const picker = openPicker(
-      `Pull request in ${target.title}`,
+      t`Pull request in ${{ project: target.title }}`,
       [],
       (url) => {
         const entry = entries.get(url);
@@ -1944,7 +2034,7 @@ export function mountApp<A extends AppHandle>(
       undefined,
       {
         create: {
-          label: (typed) => `Use pull request "${typed}"`,
+          label: (typed) => t`Use pull request "${{ reference: typed }}"`,
           run: (typed) => start(typed.replace(/^#/, ""), null),
         },
       },
@@ -1959,90 +2049,111 @@ export function mountApp<A extends AppHandle>(
       }),
       (list) => {
         if (list.entries.length === 0) {
-          const why = list.errors[0]?.message ?? "No open pull requests";
-          return [{ value: "", label: `${why}: type a number or URL`, unavailable: why }];
+          const error = list.errors[0]?.message;
+          if (error !== undefined) {
+            return [
+              { value: "", label: t`${{ error }}: type a number or URL`, unavailable: error },
+            ];
+          }
+          return [
+            {
+              value: "",
+              label: t`No open pull requests: type a number or URL`,
+              unavailable: t`No open pull requests`,
+            },
+          ];
         }
         return list.entries.map((entry) => {
           entries.set(entry.url, entry);
           return {
             value: entry.url,
             label: `#${entry.number} ${entry.title}`,
-            detail: [entry.isDraft ? "draft" : null, entry.author?.login, entry.headBranch]
+            detail: [
+              entry.isDraft ? t({ context: "pull request state" })`draft` : null,
+              entry.author?.login,
+              entry.headBranch,
+            ]
               .filter(Boolean)
               .join(" · "),
           };
         });
       },
-      "Couldn't list pull requests: type a number or URL",
+      t`Couldn't list pull requests: type a number or URL`,
     );
   }
 
   function palette() {
+    const group = t({ context: "palette heading" })`Actions`;
     const actions: Array<PickerItem & { run: () => void }> = [
-      { value: "new", label: "New thread…", group: "Actions", run: () => beginDraft() },
-      { value: "next", label: "Next thread that needs you", group: "Actions", run: nextNeedingYou },
-      { value: "model", label: "Model…", group: "Actions", run: modelPicker },
-      { value: "mode", label: "Run mode…", group: "Actions", run: runModePicker },
-      { value: "plan", label: "Toggle plan mode", group: "Actions", run: togglePlan },
-      { value: "settle", label: "Settle", group: "Actions", run: () => void settle() },
-      { value: "snooze", label: "Snooze…", group: "Actions", run: snooze },
-      { value: "wake", label: "Wake or un-settle", group: "Actions", run: () => void wake() },
-      { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
-      { value: "group", label: "Group…", group: "Actions", run: groupMenu },
-      { value: "thread", label: "Thread actions…", group: "Actions", run: threadMenu },
-      { value: "draft", label: "Draft settings…", group: "Actions", run: draftSettingsMenu },
-      { value: "changes", label: "Show or hide changes", group: "Actions", run: toggleChanges },
-      { value: "attach", label: "Attach an image…", group: "Actions", run: attachPicker },
-      { value: "sideChats", label: "Side chats…", group: "Actions", run: sideChatsPicker },
+      { value: "new", label: t`New thread…`, group, run: () => beginDraft() },
+      { value: "next", label: t`Next thread that needs you`, group, run: nextNeedingYou },
+      { value: "model", label: t`Model…`, group, run: modelPicker },
+      { value: "mode", label: t`Run mode…`, group, run: runModePicker },
+      { value: "plan", label: t`Toggle plan mode`, group, run: togglePlan },
+      {
+        value: "settle",
+        label: t({ context: "verb, a thread" })`Settle`,
+        group,
+        run: () => void settle(),
+      },
+      { value: "snooze", label: t({ context: "verb" })`Snooze…`, group, run: snooze },
+      { value: "wake", label: t`Wake or un-settle`, group, run: () => void wake() },
+      { value: "pin", label: t`Pin or unpin`, group, run: () => void pin() },
+      { value: "group", label: t({ context: "verb" })`Group…`, group, run: groupMenu },
+      { value: "thread", label: t`Thread actions…`, group, run: threadMenu },
+      { value: "draft", label: t`Draft settings…`, group, run: draftSettingsMenu },
+      { value: "changes", label: t`Show or hide changes`, group, run: toggleChanges },
+      { value: "attach", label: t`Attach an image…`, group, run: attachPicker },
+      { value: "sideChats", label: t`Side chats…`, group, run: sideChatsPicker },
       {
         value: "scm",
-        label: "Commit, push or pull request…",
-        group: "Actions",
+        label: t`Commit, push or pull request…`,
+        group,
         run: () => {
           const thread = openThread();
           if (thread) sourceControlMenu(thread);
-          else notice("Open a thread first.");
+          else notice(t`Open a thread first.`);
         },
       },
       {
         value: "pr",
-        label: "New thread from pull request…",
-        group: "Actions",
+        label: t`New thread from pull request…`,
+        group,
         run: pullRequestPicker,
       },
-      { value: "settings", label: "Settings…", group: "Actions", run: settingsPicker },
-      { value: "layout", label: "Layout…", group: "Actions", run: layoutPicker },
+      { value: "settings", label: t`Settings…`, group, run: settingsPicker },
+      { value: "layout", label: t`Layout…`, group, run: layoutPicker },
       ...(ui.closedTiles.size > 0
         ? [
             {
               value: "reopen",
-              label: "Reopen closed tiles",
-              group: "Actions",
+              label: t`Reopen closed tiles`,
+              group,
               run: () => ui.closedTiles.clear(),
             },
           ]
         : []),
-      { value: "keys", label: "Edit keybindings", group: "Actions", run: editKeybindings },
-      { value: "quit", label: "Quit", group: "Actions", run: () => app!.exit(0) },
+      { value: "keys", label: t`Edit keybindings`, group, run: editKeybindings },
+      { value: "quit", label: t`Quit`, group, run: () => app!.exit(0) },
     ];
     const threadItems = order.map((thread) => ({
       value: `thread:${keyOf(thread)}`,
       label: thread.title,
-      group: "Threads",
+      group: t({ context: "palette heading" })`Threads`,
       run: () => show(thread),
     }));
     const all = [...actions, ...threadItems];
-    ui.picker = openPicker("Command palette", all, (value) =>
+    ui.picker = openPicker(t`Command palette`, all, (value) =>
       all.find((item) => item.value === value)?.run(),
     );
   }
 
   function layoutPicker() {
     ui.picker = openPicker(
-      "Layout",
+      t`Layout`,
       (["default", "focus", "tiles"] as const).map((layout) => ({
         value: layout,
-        label: LAYOUT_LABELS[layout],
+        label: layoutLabel(layout),
       })),
       (value) => {
         settings = { ...settings, layout: value as TuiSettings["layout"] };
@@ -2055,25 +2166,40 @@ export function mountApp<A extends AppHandle>(
 
   /** The TUI's own settings, changed in place; picking one toggles or cycles it. */
   function settingsPicker() {
-    const on = (value: boolean) => (value ? "on" : "off");
+    const on = (value: boolean) =>
+      value ? t({ context: "a setting's state" })`on` : t({ context: "a setting's state" })`off`;
     ui.picker = openPicker(
-      "Settings",
+      t`Settings`,
       [
-        { value: "layout", label: "Layout", detail: LAYOUT_LABELS[settings.layout] },
+        { value: "layout", label: t`Layout`, detail: layoutLabel(settings.layout) },
         {
           value: "icons",
-          label: "Icons",
-          detail: settings.icons === "nerd" ? "Nerd Font" : "plain characters",
+          label: t`Icons`,
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- "Nerd Font" is a product name
+          detail: settings.icons === "nerd" ? "Nerd Font" : t`plain characters`,
         },
-        { value: "mouse", label: "Mouse", detail: `${on(settings.mouse)} · from the next launch` },
+        {
+          value: "mouse",
+          label: t`Mouse`,
+          detail: `${on(settings.mouse)} · ${t`from the next launch`}`,
+        },
         {
           value: "notifications",
-          label: "Desktop notifications",
+          label: t`Desktop notifications`,
           detail: on(settings.notifications),
         },
-        { value: "vim", label: "Vim mode", detail: on(settings.vim) },
+        { value: "vim", label: t`Vim mode`, detail: on(settings.vim) },
+        {
+          value: "language",
+          label: t`Language`,
+          detail:
+            settings.language === SYSTEM_LANGUAGE
+              ? t`same as the terminal`
+              : nativeLanguageName(settings.language),
+        },
       ],
       (value) => {
+        if (value === "language") return languagePicker();
         if (value === "layout") {
           const layouts = ["default", "focus", "tiles"] as const;
           const next = layouts[(layouts.indexOf(settings.layout) + 1) % layouts.length]!;
@@ -2096,13 +2222,36 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
+  function languagePicker() {
+    ui.picker = openPicker(
+      t`Language`,
+      [
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- environment variable names
+        { value: SYSTEM_LANGUAGE, label: t`Same as the terminal`, detail: "LANG, LC_ALL" },
+        ...SUPPORTED_LOCALES.map((locale) => ({
+          value: locale,
+          label: nativeLanguageName(locale),
+          detail: locale,
+        })),
+      ],
+      (language) => {
+        settings = { ...settings, language };
+        writeSettings(settings);
+        void showLanguage(language);
+      },
+      settings.language,
+    );
+  }
+
   /** `keybindings.json` lives with the server, so it follows you to every client; a remote one is edited in web. */
   function editKeybindings() {
     const thread = openThread();
     const environmentId = thread?.environmentId ?? [...connectedEnvironments][0] ?? null;
     const path = config(environmentId)?.keybindingsConfigPath;
     if (!path) {
-      notice("Connect to a server first: its keybindings.json holds your bindings.");
+      notice(
+        t`Connect to a server first: its ${{ file: "keybindings.json" }} holds your bindings.`,
+      );
       return;
     }
     if (isLocalEnvironment(environmentId)) {
@@ -2111,17 +2260,18 @@ export function mountApp<A extends AppHandle>(
       options.notifier?.start();
       if (failed) {
         app!.frame.copy(path);
-        notice(`${failed} Copied ${path} instead.`);
-      } else notice('Saved keybindings apply right away · TUI rules need "when": "tui"');
+        notice(t`${{ failed }} Copied ${{ path }} instead.`);
+      } else
+        notice(t`Saved keybindings apply right away · TUI rules need ${{ code: '"when": "tui"' }}`);
     } else {
-      notice("That server is remote: edit its keybindings in web, under Settings → Keybindings.");
+      notice(t`That server is remote: edit its keybindings in web, under Settings → Keybindings.`);
     }
   }
 
   function sendAndNewDraft() {
     const message = (ui.composer.get(DRAFT_KEY) ?? "").trim();
     if (ui.open?.kind === "draft" && message) void sendDraft(message, true);
-    else notice("Leader enter sends a new thread and opens a fresh draft.");
+    else notice(t`${{ shortcut: "Leader enter" }} sends a new thread and opens a fresh draft.`);
   }
 
   const commands: Partial<Record<KeybindingCommand, () => void>> = {
@@ -2129,7 +2279,7 @@ export function mountApp<A extends AppHandle>(
     "thread.stop": () => void interrupt(),
     "tui.requests.focus": () => {
       if (pending.length > 0) app!.focus(CARD_ID);
-      else notice("Nothing is waiting on this thread.");
+      else notice(t`Nothing is waiting on this thread.`);
     },
     "chat.new": () => beginDraft(ui.draft),
     "composer.sendAndNewThread": sendAndNewDraft,
@@ -2178,7 +2328,7 @@ export function mountApp<A extends AppHandle>(
   function runCommand(command: KeybindingCommand) {
     const run = commands[command];
     if (run) run();
-    else notice(`${command} isn't in the terminal app.`);
+    else notice(t`${{ command }} isn't in the terminal app.`);
   }
 
   /** The bindings for the environment in view; rebuilt only when its `keybindings.json` changes. */
@@ -2236,7 +2386,7 @@ export function mountApp<A extends AppHandle>(
         ui.sequence = { candidates: outcome.candidates, pressed };
         return true;
       case "cancelled":
-        notice(`Leader ${key.base} does nothing.`);
+        notice(t`${{ shortcut: `Leader ${key.base}` }} does nothing.`);
         return true;
       case "none":
         return false;
@@ -2272,7 +2422,7 @@ export function mountApp<A extends AppHandle>(
         },
         copy: (copied) => {
           app!.frame.copy(copied);
-          notice("Copied.");
+          notice(t`Copied.`);
         },
       });
       return true;
@@ -2314,7 +2464,7 @@ export function mountApp<A extends AppHandle>(
   async function moveThread(direction: -1 | 1) {
     const row = sidebarRows.find((each) => each.key === ui.sidebarKey);
     if (row?.kind !== "thread" || (row.section !== "pinned" && row.section !== "active")) {
-      notice("Alt+↑/↓ moves threads in Pinned and Active.");
+      notice(t`${{ shortcut: "Alt+↑/↓" }} moves threads in Pinned and Active.`);
       return;
     }
     const section = row.section;
@@ -2373,11 +2523,11 @@ export function mountApp<A extends AppHandle>(
         expectedGroup: group,
       });
       if (changed._tag !== "Success") {
-        notice("Moving the thread failed.");
+        notice(t`Moving the thread failed.`);
         return;
       }
     } else if (assignments === null) {
-      notice("There's no room to move it there.");
+      notice(t`There's no room to move it there.`);
       return;
     }
     const byId = new Map(threads.map((thread) => [id(thread), thread]));
@@ -2389,7 +2539,7 @@ export function mountApp<A extends AppHandle>(
           ? await command(threadEnvironment.reorderPin, thread, { orderKey })
           : await command(threadEnvironment.reorderActive, thread, { orderKey });
       if (result._tag !== "Success") {
-        notice("Moving the thread failed.");
+        notice(t`Moving the thread failed.`);
         return;
       }
     }
@@ -2525,7 +2675,7 @@ export function mountApp<A extends AppHandle>(
         const copied = entry ? entryCopyText(entry) : "";
         if (copied) {
           app!.frame.copy(copied);
-          notice("Copied.");
+          notice(t`Copied.`);
         }
         return;
       }
@@ -2541,11 +2691,11 @@ export function mountApp<A extends AppHandle>(
   async function openInApp(thread: EnvironmentThreadShell) {
     const path = `threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.id)}`;
     if (isLocalEnvironment(thread.environmentId) && (await openLink(`t3code://${path}`))) {
-      notice("Opened the thread in T3 Code.");
+      notice(t`Opened the thread in ${{ product: "T3 Code" }}.`);
     } else {
       const url = `${DEFAULT_HOSTED_APP_URL}/${path}`;
       app!.frame.copy(url);
-      notice(`Copied ${url}`);
+      notice(t`Copied ${{ text: url }}`);
     }
     redraw();
   }
@@ -2554,19 +2704,23 @@ export function mountApp<A extends AppHandle>(
     const blocks = entry ? codeBlocks(entry) : [];
     const copy = (code: string) => {
       app!.frame.copy(code);
-      notice("Copied the code block.");
+      notice(t`Copied the code block.`);
     };
-    if (blocks.length === 0) notice("No code blocks in this entry.");
+    if (blocks.length === 0) notice(t`No code blocks in this entry.`);
     else if (blocks.length === 1) copy(blocks[0]!.code);
     else
       ui.picker = openPicker(
-        "Copy a code block",
+        t`Copy a code block`,
         blocks.map((block, index) => {
           const lines = block.code.split("\n");
+          const count = lines.length;
           return {
             value: String(index),
-            label: lines.find((line) => line.trim())?.trim() ?? "(empty)",
-            detail: [block.language, `${lines.length} line${lines.length === 1 ? "" : "s"}`]
+            label: lines.find((line) => line.trim())?.trim() ?? t`(empty)`,
+            detail: [
+              block.language,
+              t`${plural({ count }, { one: part`${{ count }} line`, other: part`${{ count }} lines` })}`,
+            ]
               .filter(Boolean)
               .join(" · "),
           };
@@ -2576,12 +2730,16 @@ export function mountApp<A extends AppHandle>(
   }
 
   function pagerTitle(entry: ThreadFeedEntry) {
-    if (entry.type === "message") return entry.message.role === "user" ? "Your message" : "Reply";
+    if (entry.type === "message") {
+      return entry.message.role === "user" ? t`Your message` : t({ context: "noun" })`Reply`;
+    }
     if (entry.type === "activity-group") {
       const count = entry.activities.length;
-      return count > 1 ? `${count} steps` : (entry.activities[0]?.summary ?? "Step");
+      return count > 1
+        ? t`${plural({ count }, { one: part`${{ count }} step`, other: part`${{ count }} steps` })}`
+        : (entry.activities[0]?.summary ?? t`Step`);
     }
-    return "Entry";
+    return t({ context: "a transcript entry" })`Entry`;
   }
 
   /** The first sidebar row shown: the highlighted one stays near the middle. */
@@ -2669,7 +2827,9 @@ export function mountApp<A extends AppHandle>(
             y,
             row.item.title,
             on,
-            failed ? "failed" : "waiting",
+            failed
+              ? t({ context: "a queued thread's state" })`failed`
+              : t({ context: "a queued thread's state" })`waiting`,
             { ...on, ...muted },
           );
           return;
@@ -2711,7 +2871,7 @@ export function mountApp<A extends AppHandle>(
           { ...on, ...muted },
         );
       });
-      if (sidebarRows.length === 0) text(frame, rect.x + 2, rect.y, "No threads yet.", muted);
+      if (sidebarRows.length === 0) text(frame, rect.x + 2, rect.y, t`No threads yet.`, muted);
     });
   }
 
@@ -2764,17 +2924,19 @@ export function mountApp<A extends AppHandle>(
       (focused) => {
         const lines = [...layout.lines];
         if (feed.hasOlder)
-          lines.unshift([{ text: "Loading older…", style: frame.styles.style(frame.theme.muted) }]);
+          lines.unshift([
+            { text: t`Loading older…`, style: frame.styles.style(frame.theme.muted) },
+          ]);
         if (count === 0) {
           text(
             frame,
             rect.x,
             rect.y,
             feed.status === "live"
-              ? "No messages yet."
+              ? t`No messages yet.`
               : connectedEnvironments.has(thread.environmentId)
-                ? "Loading…"
-                : "Not on this device yet. It loads when the server reconnects.",
+                ? t`Loading…`
+                : t`Not on this device yet. It loads when the server reconnects.`,
             frame.theme.muted,
           );
           return;
@@ -2850,7 +3012,8 @@ export function mountApp<A extends AppHandle>(
           drawPicture(frame, { x, y: rect.y + top, columns, rows: band.rows }, shown.image);
           x += columns + 2;
         } else {
-          const label = shown.state === "loading" ? "Loading image…" : "Couldn't show this image.";
+          const label =
+            shown.state === "loading" ? t`Loading image…` : t`Couldn't show this image.`;
           text(frame, x, rect.y + top, truncate(label, end - x), frame.theme.muted);
           x += widthOf(label) + 2;
         }
@@ -2927,7 +3090,9 @@ export function mountApp<A extends AppHandle>(
     const below = end - (offset + rect.rows);
     if (below <= 0) return;
     const latest = focused ? keymap().label("tui.entry.last", keyContext()) : null;
-    const label = ` ↓ ${below} more${latest ? ` · ${latest} latest` : ""} `;
+    const count = below;
+    const more = t`${plural({ count }, { one: part`${{ count }} more`, other: part`${{ count }} more` })}`;
+    const label = ` ↓ ${more}${latest ? ` · ${t`${{ shortcut: latest }} latest`}` : ""} `;
     text(frame, x - 1 - widthOf(label), rect.y + rect.rows - 1, label, {
       ...frame.theme.muted,
       inverse: true,
@@ -2957,7 +3122,7 @@ export function mountApp<A extends AppHandle>(
         frame,
         input,
         draftKey,
-        "Message the side chat",
+        t`Message the side chat`,
         (message) => void send(thread, message),
         {
           environmentId: thread.environmentId,
@@ -2975,7 +3140,12 @@ export function mountApp<A extends AppHandle>(
       frame,
       rect.x,
       rect.y + rect.rows - 1,
-      truncate(focused ? "read-only · q closes · h back" : "subagent · read-only", rect.columns),
+      truncate(
+        focused
+          ? [t`read-only`, t`${{ key: "q" }} closes`, t`${{ key: "h" }} back`].join(" · ")
+          : [t({ context: "noun" })`subagent`, t`read-only`].join(" · "),
+        rect.columns,
+      ),
       frame.theme.muted,
     );
     drawTranscript(frame, { ...rect, y: rect.y + 2, rows: rect.rows - 3 }, thread, SIDE_ID, 3);
@@ -3011,7 +3181,7 @@ export function mountApp<A extends AppHandle>(
   function toggleChanges() {
     if (ui.changesOpen) return closeChanges();
     if (!openThread()) {
-      notice("Open a thread to see its changes.");
+      notice(t`Open a thread to see its changes.`);
       return;
     }
     ui.changesOpen = true;
@@ -3023,7 +3193,7 @@ export function mountApp<A extends AppHandle>(
     }
     ui.focusChanges = true;
     if (ui.mainColumns < 100 && !ui.changesZoomed) {
-      notice("Changes need a wider window; they show once it's wide enough.");
+      notice(t`Changes need a wider window; they show once it's wide enough.`);
     }
   }
 
@@ -3036,16 +3206,16 @@ export function mountApp<A extends AppHandle>(
 
   /** Where the thread runs: its worktree, else its project's folder. */
   function threadFolder(thread: EnvironmentThreadShell) {
-    if (thread.worktreePath) return { cwd: thread.worktreePath, label: "worktree" };
+    if (thread.worktreePath) return { cwd: thread.worktreePath, label: t`worktree` };
     const root = project(thread.environmentId, thread.projectId)?.workspaceRoot;
-    return root ? { cwd: root, label: "project folder" } : null;
+    return root ? { cwd: root, label: t`project folder` } : null;
   }
 
   function drawRightTabs(frame: Frame, rect: Rect, tab: "changes" | "subagent") {
     let x = rect.x;
     for (const [value, label] of [
-      ["changes", "Changes"],
-      ["subagent", sideThread()?.lineage.sideChat ? "Side chat" : "Subagent"],
+      ["changes", t({ context: "tab, a thread's file changes" })`Changes`],
+      ["subagent", sideThread()?.lineage.sideChat ? t`Side chat` : t`Subagent`],
     ] as const) {
       const on = value === tab;
       text(
@@ -3057,7 +3227,13 @@ export function mountApp<A extends AppHandle>(
       );
       x += widthOf(label) + 3;
     }
-    text(frame, x, rect.y, "[ ] switch", frame.theme.muted);
+    text(
+      frame,
+      x,
+      rect.y,
+      `[ ] ${t({ context: "hint, switches tabs" })`switch`}`,
+      frame.theme.muted,
+    );
   }
 
   function changesStatus(thread: EnvironmentThreadShell) {
@@ -3082,10 +3258,10 @@ export function mountApp<A extends AppHandle>(
     atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
     pick: (value: A) => string | null | undefined,
   ) {
-    notice(`Reading ${tail(title, 40)}…`);
+    notice(t`Reading ${{ title: tail(title, 40) }}…`);
     whenLoaded(atom, (value) => {
       const diff = value === null ? null : pick(value);
-      if (!diff) return notice(value === null ? "Couldn't read the diff." : "No changes here.");
+      if (!diff) return notice(value === null ? t`Couldn't read the diff.` : t`No changes here.`);
       ui.notice = "";
       ui.pager = openPager(title, diff, (frame, columns) => diffLines(frame, diff, columns));
     });
@@ -3109,9 +3285,9 @@ export function mountApp<A extends AppHandle>(
       };
 
   const CHANGE_VIEWS = [
-    ["uncommitted", "Uncommitted"],
-    ["branch", "Branch"],
-    ["turns", "Turns"],
+    ["uncommitted", msg("Uncommitted")],
+    ["branch", msg({ context: "changes view, the branch's changes" })`Branch`],
+    ["turns", msg({ context: "changes view, each agent turn's changes" })`Turns`],
   ] as const;
 
   /** What the panel lists for the view it shows, and the line under its tabs. */
@@ -3138,12 +3314,13 @@ export function mountApp<A extends AppHandle>(
       if (turns.length > 1) {
         rows.push({
           kind: "turn",
-          label: "All turns",
+          label: t`All turns`,
           detail: "",
           turn: null,
           open: () =>
             openDiff(
-              `${thread.title} · all turns`,
+              t`${{ title: thread.title }} · all turns`,
+
               orchestrationEnvironment.fullThreadDiff({
                 environmentId,
                 input: { threadId: thread.id, toTurnCount: latest },
@@ -3162,11 +3339,11 @@ export function mountApp<A extends AppHandle>(
         const expanded = ui.expandedTurn === count;
         rows.push({
           kind: "turn",
-          label: `${expanded ? "▾" : "▸"} Turn ${count}`,
+          label: `${expanded ? "▾" : "▸"} ${t`Turn ${{ turn: String(count) }}`}`,
           detail:
             files === 0
-              ? "no files"
-              : `${files} file${files === 1 ? "" : "s"}  +${added} −${removed}`,
+              ? t`no files`
+              : `${t`${plural({ count: files }, { one: part`${{ count: files }} file`, other: part`${{ count: files }} files` })}`}  +${added} −${removed}`,
           turn,
           open: () => (ui.expandedTurn = expanded ? null : count),
         });
@@ -3179,16 +3356,21 @@ export function mountApp<A extends AppHandle>(
             deletions: file.deletions,
             indent: true,
             open: () =>
-              openDiff(`Turn ${count} · ${file.path}`, turnDiff(count - 1, count), (result) =>
-                fileSection(result.diff, file.path),
+              openDiff(
+                t`Turn ${{ turn: String(count) }} · ${{ path: file.path }}`,
+                turnDiff(count - 1, count),
+                (result) => fileSection(result.diff, file.path),
               ),
           });
         }
       }
       return {
         rows,
-        summary: turns.length === 0 ? "" : `${turns.length} turn${turns.length === 1 ? "" : "s"}`,
-        empty: "No turns have changed files yet.",
+        summary:
+          turns.length === 0
+            ? ""
+            : t`${plural({ count: turns.length }, { one: part`${{ count: turns.length }} turn`, other: part`${{ count: turns.length }} turns` })}`,
+        empty: t`No turns have changed files yet.`,
       };
     }
     if (folder === null || status === null || !status.isRepo) {
@@ -3233,14 +3415,16 @@ export function mountApp<A extends AppHandle>(
                 preview.sources.find((candidate) => candidate.kind === "branch-range")?.diff,
             ),
         })),
-        summary: source ? `${files.length} file${files.length === 1 ? "" : "s"}` : "",
+        summary: source
+          ? t`${plural({ count: files.length }, { one: part`${{ count: files.length }} file`, other: part`${{ count: files.length }} files` })}`
+          : "",
         ...(source?.baseRef ? { base: source.baseRef } : {}),
         empty:
           result._tag === "Failure"
-            ? "Couldn't compare with the base branch."
+            ? t`Couldn't compare with the base branch.`
             : source
-              ? "Nothing on this branch beyond its base."
-              : "Reading…",
+              ? t`Nothing on this branch beyond its base.`
+              : t`Reading…`,
       };
     }
     const files = status.workingTree.files;
@@ -3266,10 +3450,10 @@ export function mountApp<A extends AppHandle>(
               preview.sources.find((candidate) => candidate.kind === "working-tree")?.diff,
           ),
       })),
-      summary: `${files.length} file${files.length === 1 ? "" : "s"}  +${status.workingTree.insertions} −${status.workingTree.deletions}`,
+      summary: `${t`${plural({ count: files.length }, { one: part`${{ count: files.length }} file`, other: part`${{ count: files.length }} files` })}`}  +${status.workingTree.insertions} −${status.workingTree.deletions}`,
       empty: status.workingTree.filesOmitted
-        ? "Too many files to list."
-        : "No uncommitted changes.",
+        ? t`Too many files to list.`
+        : t`No uncommitted changes.`,
     };
   }
 
@@ -3278,20 +3462,23 @@ export function mountApp<A extends AppHandle>(
     const count = turn.checkpointTurnCount;
     if (registry.get(feedAtom(refOf(thread))).running) {
       const stop = keymap().label("thread.stop", keyContext());
-      notice(stop ? `Stop the running turn first: ${stop}.` : "Stop the running turn first.");
+      notice(
+        stop
+          ? t`Stop the running turn first: ${{ shortcut: stop }}.`
+          : t`Stop the running turn first.`,
+      );
       return;
     }
     const latest = registry.get(threadDetails.checkpointSummariesAtom(refOf(thread))).at(-1);
     const last = latest?.checkpointTurnCount ?? count;
-    const removed =
-      last > count ? `Turns ${count}–${last} are removed.` : `Turn ${count} is removed.`;
+    const turnNumber = String(count);
     const revert = async (restoreFiles: boolean) => {
       const result = await runAtomCommand(registry, threadEnvironment.revertCheckpoint, {
         environmentId: thread.environmentId,
         input: { threadId: thread.id, turnCount: count - 1, restoreFiles },
       });
       if (result._tag !== "Success") {
-        notice("Couldn't revert: that turn's checkpoint isn't available.");
+        notice(t`Couldn't revert: that turn's checkpoint isn't available.`);
         return;
       }
       ui.expandedTurn = null;
@@ -3305,21 +3492,23 @@ export function mountApp<A extends AppHandle>(
       const draftKey = keyOf(thread);
       if (prompt?.type === "message" && !(ui.composer.get(draftKey) ?? "").trim()) {
         ui.composer.set(draftKey, prompt.message.text);
-        notice(`Reverted to before turn ${count}. Its message is back in the box.`);
-      } else notice(`Reverted to before turn ${count}.`);
+        notice(t`Reverted to before turn ${{ turn: turnNumber }}. Its message is back in the box.`);
+      } else notice(t`Reverted to before turn ${{ turn: turnNumber }}.`);
       redraw();
     };
     const filesSaved = turn.status === "ready";
     ui.picker = openPicker(
-      `Revert to before turn ${count}? ${removed}`,
+      last > count
+        ? t`Revert to before turn ${{ turn: turnNumber }}? Turns ${{ turn: turnNumber }}–${{ last: String(last) }} are removed.`
+        : t`Revert to before turn ${{ turn: turnNumber }}? Turn ${{ turn: turnNumber }} is removed.`,
       [
         {
           value: "files",
-          label: "Revert the conversation and files",
-          ...(filesSaved ? {} : { unavailable: "Files weren't saved for this turn" }),
+          label: t`Revert the conversation and files`,
+          ...(filesSaved ? {} : { unavailable: t`Files weren't saved for this turn` }),
         },
-        { value: "conversation", label: "Revert the conversation only" },
-        { value: "cancel", label: "Cancel" },
+        { value: "conversation", label: t`Revert the conversation only` },
+        { value: "cancel", label: t`Cancel` },
       ],
       (value) => {
         if (value === "files") void revert(true);
@@ -3332,13 +3521,13 @@ export function mountApp<A extends AppHandle>(
   /** Commit, push, pull and pull request actions for the thread's folder, as web's git menu offers them. */
   function sourceControlMenu(thread: EnvironmentThreadShell) {
     const { folder, status } = changesStatus(thread);
-    if (!folder) return notice("This thread has no folder.");
-    if (!status) return notice("Reading the status…");
-    if (!status.isRepo) return notice("Not a Git repository.");
+    if (!folder) return notice(t`This thread has no folder.`);
+    if (!status) return notice(t`Reading the status…`);
+    if (!status.isRepo) return notice(t`Not a Git repository.`);
     const target = { environmentId: thread.environmentId, cwd: folder.cwd };
     const busy = registry.get(vcsActionManager.stateAtom(target)).isRunning;
     const hasOrigin = status.hasPrimaryRemote;
-    const quick = resolveQuickAction(status, busy, status.isDefaultRef, hasOrigin);
+    const quick = resolveQuickAction(status, busy, status.isDefaultRef, hasOrigin, m);
     const quickValue =
       quick.kind === "run_action" && quick.action
         ? quick.action
@@ -3349,30 +3538,33 @@ export function mountApp<A extends AppHandle>(
             : null;
     const items: PickerItem[] = [];
     if (quickValue && !quick.disabled) {
-      items.push({ value: quickValue, label: quick.label, detail: "suggested" });
+      items.push({ value: quickValue, label: quick.label, detail: t`suggested` });
     }
-    for (const item of buildMenuItems(status, busy, hasOrigin)) {
+    for (const item of buildMenuItems(status, busy, hasOrigin, m)) {
       const value = item.kind === "open_pr" ? "view" : (item.dialogAction ?? item.id);
       if (value === quickValue) continue;
-      const reason = getGitActionDisabledReason({
-        item,
-        gitStatus: status,
-        isBusy: busy,
-        hasOriginRemote: hasOrigin,
-      });
+      const reason = getGitActionDisabledReason(
+        {
+          item,
+          gitStatus: status,
+          isBusy: busy,
+          hasOriginRemote: hasOrigin,
+        },
+        m,
+      );
       items.push({ value, label: item.label, ...(reason ? { unavailable: reason } : {}) });
     }
     if (status.behindCount > 0 && quickValue !== "pull") {
-      items.push({ value: "pull", label: "Pull" });
+      items.push({ value: "pull", label: t({ context: "verb, git pull" })`Pull` });
     }
     const title =
-      quick.disabled && quick.hint ? `Source control · ${quick.hint}` : "Source control";
+      quick.disabled && quick.hint ? `${t`Source control`} · ${quick.hint}` : t`Source control`;
     ui.picker = openPicker(title, items, (value) => {
       if (value === "view") {
         const url = status.pr?.url;
         if (!url) return;
         app!.frame.copy(url);
-        notice(`Copied ${url}`);
+        notice(t`Copied ${{ text: url }}`);
       } else if (value === "pull") void pullBranch(thread, target);
       else beginGitAction(thread, target, status, value as GitStackedAction);
     });
@@ -3390,18 +3582,21 @@ export function mountApp<A extends AppHandle>(
       if (!requiresDefaultBranchConfirmation(action, status.isDefaultRef) || action === "commit") {
         return void runGitAction(thread, target, action, commitMessage, false);
       }
-      const copy = resolveDefaultBranchActionDialogCopy({
-        action,
-        branchName: status.refName ?? "",
-        includesCommit,
-        terminology: changeRequestTerminologyFor(status),
-      });
+      const copy = resolveDefaultBranchActionDialogCopy(
+        {
+          action,
+          branchName: status.refName ?? "",
+          includesCommit,
+          terminology: changeRequestTerminologyFor(status),
+        },
+        m,
+      );
       ui.picker = openPicker(
         copy.title,
         [
           { value: "continue", label: copy.continueLabel },
-          { value: "feature", label: "Create a feature branch and continue there" },
-          { value: "cancel", label: "Cancel" },
+          { value: "feature", label: t`Create a feature branch and continue there` },
+          { value: "cancel", label: t`Cancel` },
         ],
         (value) => {
           if (value === "cancel") return;
@@ -3412,11 +3607,11 @@ export function mountApp<A extends AppHandle>(
     };
     if (!includesCommit) return confirm(undefined);
     ui.picker = openPicker(
-      "Commit message",
-      [{ value: "generate", label: "Write one for me", detail: "from the changes" }],
+      t`Commit message`,
+      [{ value: "generate", label: t`Write one for me`, detail: t`from the changes` }],
       () => confirm(undefined),
       undefined,
-      { create: { label: (text) => `Commit as "${text}"`, run: (text) => confirm(text) } },
+      { create: { label: (text) => t`Commit as "${{ text }}"`, run: (text) => confirm(text) } },
     );
   }
 
@@ -3440,9 +3635,9 @@ export function mountApp<A extends AppHandle>(
       { reportFailure: false },
     );
     if (result._tag !== "Success") {
-      const error = vcsActionErrorText(registry.get(vcsActionManager.stateAtom(target)));
+      const error = vcsActionErrorText(registry.get(vcsActionManager.stateAtom(target)), m);
       vcsActionManager.resetError(registry, target, "run_change_request");
-      return notice(error ?? "The source control action failed.");
+      return notice(error ?? t`The source control action failed.`);
     }
     const { branch, toast } = result.value;
     if (branch.status === "created" && branch.name) {
@@ -3455,7 +3650,7 @@ export function mountApp<A extends AppHandle>(
     const said = toast.description ? `${toast.title} ${toast.description}` : toast.title;
     if (toast.cta.kind === "open_pr") {
       app!.frame.copy(toast.cta.url);
-      notice(`${said} Link copied.`);
+      notice(`${said} ${t`Link copied.`}`);
     } else notice(said);
   }
 
@@ -3466,7 +3661,7 @@ export function mountApp<A extends AppHandle>(
     const result = await vcsActionManager.track(
       registry,
       target,
-      { operation: "pull", label: "Pulling" },
+      { operation: "pull", label: t`Pulling` },
       () =>
         runAtomCommand(
           registry,
@@ -3477,13 +3672,13 @@ export function mountApp<A extends AppHandle>(
     );
     if (result._tag !== "Success") {
       vcsActionManager.resetError(registry, target, "pull");
-      return notice("Couldn't pull.");
+      return notice(t`Couldn't pull.`);
     }
     await refreshStatus(target);
     notice(
       result.value.status === "skipped_up_to_date"
-        ? "Already up to date."
-        : `Pulled the latest on ${result.value.refName}.`,
+        ? t`Already up to date.`
+        : t`Pulled the latest on ${{ branch: result.value.refName }}.`,
     );
   }
 
@@ -3507,10 +3702,13 @@ export function mountApp<A extends AppHandle>(
       : null;
     const progress = action?.isRunning
       ? (
-          vcsActionLabelText({
-            currentLabel: action.currentPhaseLabel ?? action.currentLabel,
-            hookName: action.hookName,
-          }) ?? "Working"
+          vcsActionLabelText(
+            {
+              currentLabel: action.currentPhaseLabel ?? action.currentLabel,
+              hookName: action.hookName,
+            },
+            m,
+          ) ?? t`Working`
         ).replace(/\.*$/, "…")
       : null;
     ui.changesCursor = Math.max(0, Math.min(ui.changesCursor, rows.length - 1));
@@ -3548,7 +3746,8 @@ export function mountApp<A extends AppHandle>(
       if (key.mouse?.action !== "press" || key.mouse.button !== "left") return false;
       if (key.mouse.y === rect.y) {
         let x = rect.x;
-        for (const [view, label] of CHANGE_VIEWS) {
+        for (const [view, name] of CHANGE_VIEWS) {
+          const label = m(name);
           if (key.mouse.x >= x && key.mouse.x < x + widthOf(label) + 2) {
             ui.changesView = view;
             ui.changesCursor = 0;
@@ -3573,7 +3772,8 @@ export function mountApp<A extends AppHandle>(
         focus(CHANGES_ID);
       }
       let x = rect.x;
-      for (const [view, label] of CHANGE_VIEWS) {
+      for (const [view, name] of CHANGE_VIEWS) {
+        const label = m(name);
         const on = view === ui.changesView;
         text(
           frame,
@@ -3584,7 +3784,8 @@ export function mountApp<A extends AppHandle>(
         );
         x += widthOf(label) + 3;
       }
-      const branch = repo ? `${repo.refName ?? "detached"}${base ? ` vs ${base}` : ""}` : "";
+      const refName = repo?.refName ?? t({ context: "git HEAD state" })`detached`;
+      const branch = repo ? (base ? t`${{ branch: refName }} vs ${{ base }}` : refName) : "";
       const remote = repo
         ? [
             repo.aheadCount > 0 ? `↑${repo.aheadCount}` : null,
@@ -3619,13 +3820,13 @@ export function mountApp<A extends AppHandle>(
             ? empty
             : null
           : folder === null
-            ? "This thread has no folder."
+            ? t`This thread has no folder.`
             : state === "failed"
-              ? "Couldn't read the status."
+              ? t`Couldn't read the status.`
               : status === null
-                ? "Reading…"
+                ? t`Reading…`
                 : !status.isRepo
-                  ? "Not a Git repository."
+                  ? t`Not a Git repository.`
                   : rows.length === 0
                     ? empty
                     : null;
@@ -3688,13 +3889,13 @@ export function mountApp<A extends AppHandle>(
       }
     } else if (ui.open?.kind === "thread") {
       pending = [];
-      text(frame, mainRect.x, mainRect.y, "Starting the thread…", frame.theme.muted);
+      text(frame, mainRect.x, mainRect.y, t`Starting the thread…`, frame.theme.muted);
       pane(frame, { ...mainRect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
       drawComposer(
         frame,
         { ...mainRect, y: mainRect.y + mainRect.rows - 1, rows: 1 },
         "pending",
-        "Waiting for the thread…",
+        t`Waiting for the thread…`,
         () => {},
       );
     } else {
@@ -3703,7 +3904,7 @@ export function mountApp<A extends AppHandle>(
         frame,
         mainRect.x,
         mainRect.y,
-        ready ? "Loading threads…" : "Connecting…",
+        ready ? t`Loading threads…` : t`Connecting…`,
         frame.theme.muted,
       );
     }
@@ -3862,7 +4063,7 @@ export function mountApp<A extends AppHandle>(
     ui.closedTiles.add(keyOf(open));
     const next = tabThreads()[0];
     if (next) show(next);
-    notice("Tile closed · the palette's Reopen closed tiles brings it back.");
+    notice(t`Tile closed · the palette's Reopen closed tiles brings it back.`);
   }
 
   function loadOlder(thread: EnvironmentThreadShell) {
@@ -3916,7 +4117,7 @@ export function mountApp<A extends AppHandle>(
       ...added.filter((image) => !current.some((each) => each.path === image.path)),
     ];
     ui.images.set(draftKey, next);
-    notice(`Attached ${added.map((image) => image.name).join(", ")}.`);
+    notice(t`Attached ${{ names: added.map((image) => image.name).join(", ") }}.`);
   }
 
   /**
@@ -3925,16 +4126,16 @@ export function mountApp<A extends AppHandle>(
    */
   function attachPicker() {
     const composer = openComposer();
-    if (!composer) return notice("Open a thread or the new-thread box first.");
+    if (!composer) return notice(t`Open a thread or the new-thread box first.`);
     const { draftKey, scope } = composer;
     const attached = ui.images.get(draftKey) ?? [];
     const items: PickerItem[] = attached.map((image) => ({
       value: `remove:${image.path}`,
-      label: `Remove ${image.name}`,
-      group: "Attached",
+      label: t`Remove ${{ name: image.name }}`,
+      group: t({ context: "heading, images attached to a message" })`Attached`,
     }));
     const picker = openPicker(
-      "Attach an image: type or paste its path",
+      t`Attach an image: type or paste its path`,
       items,
       (value) => {
         if (value.startsWith("remove:")) {
@@ -3952,7 +4153,7 @@ export function mountApp<A extends AppHandle>(
       undefined,
       {
         create: {
-          label: (path) => `Attach ${resolvePath(path)}`,
+          label: (path) => t`Attach ${{ path: resolvePath(path) }}`,
           run: (path) => {
             const image = localImage(path);
             if (typeof image === "string") notice(image);
@@ -3976,7 +4177,7 @@ export function mountApp<A extends AppHandle>(
           .map((entry) => ({
             value: `${cwd}/${entry.path}`,
             label: entry.path,
-            group: "In this folder",
+            group: t`In this folder`,
           }));
         picker.items = [...picker.items, ...images];
         redraw();
@@ -4025,7 +4226,7 @@ export function mountApp<A extends AppHandle>(
       if (!found) {
         return [
           {
-            label: result._tag === "Failure" ? "Couldn't search the files." : "Searching…",
+            label: result._tag === "Failure" ? t`Couldn't search the files.` : t`Searching…`,
             detail: "",
             replacement: null,
           },
@@ -4066,14 +4267,15 @@ export function mountApp<A extends AppHandle>(
     if (trigger.kind === "skill") return skillItems;
     const items: MenuItem[] = [];
     if ("model".includes(query)) {
-      items.push({ label: "/model", detail: "Pick the model", replacement: "", run: modelPicker });
+      items.push({ label: "/model", detail: t`Pick the model`, replacement: "", run: modelPicker });
     }
     if (trigger.rangeStart === 0 && scope.sideChats) {
       for (const name of ["btw", "side"]) {
         if (!name.includes(query)) continue;
         items.push({
           label: `/${name}`,
-          detail: "Ask a side question in a side chat that knows this thread",
+          detail: t`Ask a side question in a side chat that knows this thread`,
+
           replacement: `/${name} `,
         });
       }
@@ -4209,7 +4411,7 @@ export function mountApp<A extends AppHandle>(
       frame,
       {
         id,
-        label: "Message",
+        label: t({ context: "noun, the message box" })`Message`,
         autoFocus: id === "composer",
         tabIndex: id === "composer" ? 0 : 4,
         value: ui.composer.get(draftKey) ?? "",
@@ -4261,7 +4463,9 @@ export function mountApp<A extends AppHandle>(
     if (images.length > 0) {
       const names = images.map((image) => image.name).join(" · ");
       const hint = keymap().label("tui.attach", keyContext());
-      const line = ` ${images.length === 1 ? "image" : `${images.length} images`}: ${names}${hint ? ` · ${hint} to change` : ""} `;
+      const count = images.length;
+      const listed = t`${plural({ count }, { "=1": "image", other: part`${{ count }} images` })}: ${{ names }}`;
+      const line = ` ${listed}${hint ? ` · ${t`${{ shortcut: hint }} to change`}` : ""} `;
       text(frame, rect.x + 2, rect.y, truncate(line, rect.columns - 4), {
         ...raised,
         ...frame.theme.muted,
@@ -4337,13 +4541,13 @@ export function mountApp<A extends AppHandle>(
       else started = ui.runSettings.get(options.runKey);
     }
     const next = (index: number, label: string) =>
-      started && started[index] !== now[index] ? `${label} (next turn)` : label;
+      started && started[index] !== now[index] ? t`${{ label }} (next turn)` : label;
     const nextStyle = (index: number, style: StyleInput) =>
       started && started[index] !== now[index] ? frame.theme.warning : style;
     const planChanged = started !== undefined && started[3] !== now[3];
     const segments: Array<readonly [string, StyleInput]> = [
       [
-        next(0, model ? model.shortName : (selection?.model ?? "no model")),
+        next(0, model ? model.shortName : (selection?.model ?? t`no model`)),
         nextStyle(0, frame.theme.heading),
       ],
       ...(model ? ([[model.providerLabel, frame.theme.muted]] as const) : []),
@@ -4354,12 +4558,19 @@ export function mountApp<A extends AppHandle>(
       ...(interactionMode === "plan" || planChanged
         ? ([
             [
-              next(3, interactionMode === "plan" ? "Plan" : "No plan"),
+              next(
+                3,
+                interactionMode === "plan"
+                  ? t({ context: "plan mode is on" })`Plan`
+                  : t({ context: "plan mode is off" })`No plan`,
+              ),
               nextStyle(3, frame.theme.info),
             ],
           ] as const)
         : []),
-      ...(held ? ([[`→ ${held.shortName} next turn`, frame.theme.warning]] as const) : []),
+      ...(held
+        ? ([[t`→ ${{ model: held.shortName }} next turn`, frame.theme.warning]] as const)
+        : []),
     ];
     let x = rect.x + 1;
     const end = rect.x + rect.columns;
@@ -4368,7 +4579,10 @@ export function mountApp<A extends AppHandle>(
         frame,
         x,
         rect.y,
-        options.waiting ? "waiting for you · ctrl+x stops" : "working · ctrl+x stops",
+        [
+          options.waiting ? t`waiting for you` : t({ context: "an agent's run state" })`working`,
+          t`${{ shortcut: "ctrl+x" }} stops`,
+        ].join(" · "),
         frame.theme.muted,
       );
       x = text(frame, x, rect.y, "   ", {});
@@ -4419,7 +4633,7 @@ export function mountApp<A extends AppHandle>(
         title.y,
         thread.lineage.sideChat ? `↳ ${thread.title}` : thread.title,
         { bold: true },
-        [thread.lineage.sideChat ? "side chat" : null, projectTitle, thread.branch]
+        [thread.lineage.sideChat ? t`side chat` : null, projectTitle, thread.branch]
           .filter(Boolean)
           .join(" · "),
         frame.theme.muted,
@@ -4440,7 +4654,7 @@ export function mountApp<A extends AppHandle>(
           const tone = focused ? frame.theme.focusBorder : frame.theme.warning;
           const inner = drawPanel(frame, card, {
             style: tone,
-            title: current.kind === "approval" ? "Needs approval" : "Question",
+            title: current.kind === "approval" ? t`Needs approval` : t`Question`,
             titleStyle: { ...tone, bold: true },
           });
           requests.draw(
@@ -4459,8 +4673,8 @@ export function mountApp<A extends AppHandle>(
       input,
       key,
       current?.kind === "approval"
-        ? "An approval is waiting: a message denies it with feedback"
-        : `Message ${thread.title}`,
+        ? t`An approval is waiting: a message denies it with feedback`
+        : t`Message ${{ title: thread.title }}`,
       (message) => void send(thread, message),
       {
         environmentId: thread.environmentId,
@@ -4519,14 +4733,17 @@ export function mountApp<A extends AppHandle>(
         at += widthOf(part);
       }
     };
+    // One sentence to translate, cut where the project goes so its name can be bold.
+    const slot = "\u0000";
+    const [before = "", after = ""] = t`What should we build in ${{ project: slot }}?`.split(slot);
     centered(
       resolved.project
         ? [
-            ["What should we build in ", {}],
+            [before, {}],
             [resolved.project.title, { bold: true }],
-            ["?", {}],
+            [after, {}],
           ]
-        : [["Choose a project to start: leader o", {}]],
+        : [[t`Choose a project to start: ${{ shortcut: "leader o" }}`, {}]],
     );
     y += 2;
     pane(frame, { ...rect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
@@ -4534,7 +4751,7 @@ export function mountApp<A extends AppHandle>(
       frame,
       { x, y, columns, rows: inputRows },
       DRAFT_KEY,
-      "Ask anything, or describe the change",
+      t`Ask anything, or describe the change`,
       (message) => void sendDraft(message, false),
       draft.environmentId
         ? {
@@ -4557,7 +4774,10 @@ export function mountApp<A extends AppHandle>(
       draft.interactionMode,
     );
     y += 2;
-    const where = [workspaceLabel(draft, resolved), draft.group ? `in ${draft.group.name}` : null]
+    const where = [
+      workspaceLabel(draft, resolved),
+      draft.group ? t`in ${{ group: draft.group.name }}` : null,
+    ]
       .filter(Boolean)
       .join(" · ");
     text(frame, x + 1, y, truncate(where, columns - 2), frame.theme.muted);
@@ -4567,16 +4787,19 @@ export function mountApp<A extends AppHandle>(
     const keyFor = (command: KeybindingCommand) => keymap().label(command, context);
     const leaderHints = (
       [
-        ["tui.draftSettings", "settings"],
-        ["modelPicker.toggle", "model"],
-        ["tui.runMode", "run mode"],
+        ["tui.draftSettings", t({ context: "hint, opens draft settings" })`settings`],
+        ["modelPicker.toggle", t({ context: "hint, opens the model picker" })`model`],
+        ["tui.runMode", t({ context: "hint, opens the run mode picker" })`run mode`],
       ] as const
     ).flatMap(([command, label]) => {
       const keys = keyFor(command);
       return keys ? [[keys, label] as Hint] : [];
     });
     drawHints(frame, x + 1, y, columns - 2, [
-      isFocused("composer") ? ["enter", "send"] : ["i", "write a message"],
+      isFocused("composer")
+        ? ["enter", t({ context: "key hint, what the key does" })`send`]
+        : ["i", t`write a message`],
+
       ...leaderHints,
     ]);
   }
@@ -4622,12 +4845,14 @@ export function mountApp<A extends AppHandle>(
       const left = body.x + 2;
       const columns = body.columns - 4;
       const state = failed
-        ? `Couldn't start: ${item.error}`
+        ? t`Couldn't start: ${{ error: item.error ?? "" }}`
         : delivering.has(item.threadId)
-          ? "Starting…"
+          ? t`Starting…`
           : connectedEnvironments.has(item.environmentId)
-            ? "Starting soon…"
-            : `Waiting for ${environmentLabel ?? "its machine"} to connect. It starts by itself.`;
+            ? t`Starting soon…`
+            : environmentLabel
+              ? t`Waiting for ${{ machine: environmentLabel }} to connect. It starts by itself.`
+              : t`Waiting for its machine to connect. It starts by itself.`;
       text(
         frame,
         left,
@@ -4636,9 +4861,9 @@ export function mountApp<A extends AppHandle>(
         failed ? frame.theme.destructive : frame.theme.warning,
       );
       drawHints(frame, left, body.y + 2, columns, [
-        ["r", "retry now"],
-        ["e", "edit as a draft"],
-        ["d", "discard"],
+        ["r", t`retry now`],
+        ["e", t`edit as a draft`],
+        ["d", t({ context: "key hint, what the key does" })`discard`],
       ]);
       const raised = surface(frame);
       const lines = wrap(item.text, Math.max(1, columns - 2)).slice(0, Math.max(0, body.rows - 6));
@@ -4669,7 +4894,7 @@ export function mountApp<A extends AppHandle>(
       2,
       hint.y,
       truncate(
-        "No T3 Code server is running here. Start one and this connects, or paste a pairing URL from `t3 pair` and press enter.",
+        t`No ${{ product: "T3 Code" }} server is running here. Start one and this connects, or paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`,
         frame.rect.columns - 4,
       ),
       muted,
@@ -4678,7 +4903,7 @@ export function mountApp<A extends AppHandle>(
       frame,
       {
         id: "pairing-url",
-        label: "Pairing URL",
+        label: t`Pairing URL`,
         agent: "secret",
         autoFocus: true,
         value: ui.pairingUrl,
@@ -4697,13 +4922,13 @@ export function mountApp<A extends AppHandle>(
 
   async function pair(url: string) {
     ui.pairing = true;
-    notice("Pairing…");
+    notice(t`Pairing…`);
     const result = await runAtomCommand(registry, connectPairingUrl, url.trim());
     ui.pairing = false;
     notice(
       result._tag === "Success"
-        ? "Paired."
-        : "Pairing failed: check the URL and that the server is reachable.",
+        ? t`Paired.`
+        : t`Pairing failed: check the URL and that the server is reachable.`,
     );
   }
 
@@ -4736,21 +4961,23 @@ export function mountApp<A extends AppHandle>(
         frame,
         x,
         rect.y,
-        ` ${environment.label}${connected ? "" : ` ${environment.phase === "backoff" ? "reconnecting" : environment.phase}`}`,
+        ` ${environment.label}${connected ? "" : ` ${environment.phase === "backoff" ? t`reconnecting` : environment.phase}`}`,
         { ...on, ...frame.theme.muted },
       );
     }
     let right = rect.x + rect.columns - 1;
     if (elsewhere.length > 0) {
-      const label = ` ${elsewhere.length} need${elsewhere.length === 1 ? "s" : ""} you · leader n `;
-      right -= label.length;
+      const count = elsewhere.length;
+      const label = ` ${t`${plural({ count }, { one: part`${{ count }} needs you`, other: part`${{ count }} need you` })}`} · leader n `;
+      right -= widthOf(label);
       text(frame, right, rect.y, label, { ...frame.theme.warning, inverse: true });
       right -= 2;
     }
     if (working > 0) {
       animating = true;
-      const label = `${working} working`;
-      right -= label.length;
+      const count = working;
+      const label = t`${plural({ count }, { one: part`${{ count }} working`, other: part`${{ count }} working` })}`;
+      right -= widthOf(label);
       text(frame, right, rect.y, label, { ...on, ...frame.theme.muted });
       text(frame, right - 2, rect.y, spinner(Date.now()), { ...on, ...frame.theme.primary });
     }
@@ -4762,7 +4989,7 @@ export function mountApp<A extends AppHandle>(
     if (ui.sequence) {
       const LEADER_HINTS: ReadonlyArray<Hint> = [
         ...sequenceHints(ui.sequence.candidates, ui.sequence.pressed),
-        ["esc", "cancel"],
+        ["esc", t({ context: "key hint, what the key does" })`cancel`],
       ];
       const badge = " LEADER ";
       text(frame, x, rect.y, badge, { ...frame.theme.primary, inverse: true });
@@ -4807,99 +5034,128 @@ export function mountApp<A extends AppHandle>(
     const bound = (...commands: KeybindingCommand[]) =>
       commands.map((command) => keymap().label(command, context) ?? "–").join("/");
     const entryHints: Hint[] = [
-      [bound("tui.transcript.lineDown", "tui.transcript.lineUp"), "scroll"],
-      [bound("tui.entry.next", "tui.entry.previous"), "entries"],
-      [bound("tui.entry.toggle"), "expand"],
-      [bound("tui.entry.open"), "open"],
-      [bound("tui.entry.copy"), "copy"],
-      [bound("tui.entry.copyCode"), "code"],
-      [bound("tui.transcript.halfPageDown", "tui.transcript.halfPageUp"), "page"],
+      [
+        bound("tui.transcript.lineDown", "tui.transcript.lineUp"),
+        t({ context: "key hint, what the key does" })`scroll`,
+      ],
+      [
+        bound("tui.entry.next", "tui.entry.previous"),
+        t({ context: "key hint, what the key does" })`entries`,
+      ],
+      [bound("tui.entry.toggle"), t({ context: "key hint, what the key does" })`expand`],
+      [bound("tui.entry.open"), t({ context: "key hint, what the key does" })`open`],
+      [bound("tui.entry.copy"), t({ context: "key hint, what the key does" })`copy`],
+      [bound("tui.entry.copyCode"), t({ context: "key hint, what the key does" })`code`],
+      [
+        bound("tui.transcript.halfPageDown", "tui.transcript.halfPageUp"),
+        t({ context: "key hint, what the key does" })`page`,
+      ],
     ];
     const sideHint: Hint =
       settings.layout !== "tiles"
-        ? ["h", "sidebar"]
-        : [settings.vim ? "hjkl 1–4" : "alt+hjkl", "tiles"];
+        ? ["h", t({ context: "key hint, what the key does" })`sidebar`]
+        : [
+            settings.vim ? "hjkl 1–4" : "alt+hjkl",
+            t({ context: "key hint, what the key does" })`tiles`,
+          ];
     const hints: ReadonlyArray<Hint> = vimNormal()
       ? [
-          ["i/a", "insert"],
-          ["hjkl w b", "move"],
-          ["x dd", "delete"],
-          ["enter", "send"],
-          ["esc", "transcript"],
+          ["i/a", t({ context: "key hint, what the key does" })`insert`],
+          ["hjkl w b", t({ context: "key hint, what the key does" })`move`],
+          ["x dd", t({ context: "key hint, what the key does" })`delete`],
+          ["enter", t({ context: "key hint, what the key does" })`send`],
+          ["esc", t({ context: "key hint, what the key does" })`transcript`],
           ["space", "leader"],
         ]
       : composerMenu && inComposer()
         ? [
-            ["↑↓", "choose"],
-            ["tab/enter", "insert"],
-            ["esc", "hide"],
+            ["↑↓", t({ context: "key hint, what the key does" })`choose`],
+            ["tab/enter", t({ context: "key hint, what the key does" })`insert`],
+            ["esc", t({ context: "key hint, what the key does" })`hide`],
           ]
         : inComposer()
           ? [
-              ["enter", "send"],
-              ["shift+enter", "new line"],
-              ["esc", settings.vim ? "normal" : "transcript"],
-              ["ctrl+hjkl", "panes"],
+              ["enter", t({ context: "key hint, what the key does" })`send`],
+              ["shift+enter", t`new line`],
+              [
+                "esc",
+                settings.vim
+                  ? t({ context: "key hint, vim's normal mode" })`normal`
+                  : t({ context: "key hint, what the key does" })`transcript`,
+              ],
+
+              ["ctrl+hjkl", t({ context: "key hint, what the key does" })`panes`],
               ["ctrl+space", "leader"],
-              ["ctrl+p", "palette"],
+              ["ctrl+p", t({ context: "key hint, what the key does" })`palette`],
             ]
           : isFocused(CARD_ID)
             ? [
-                ["↑↓", "choose"],
-                ["enter", "answer"],
-                ["esc", "back to composer"],
-                ["ctrl+x", "interrupt"],
+                ["↑↓", t({ context: "key hint, what the key does" })`choose`],
+                ["enter", t({ context: "key hint, what the key does" })`answer`],
+                ["esc", t`back to composer`],
+                ["ctrl+x", t({ context: "key hint, what the key does" })`interrupt`],
               ]
             : isFocused("sidebar")
               ? [
-                  ["j/k", "move"],
-                  ["enter", "open"],
-                  ["x", "mark"],
-                  ["s", "settle"],
-                  ["a", "archive"],
-                  ["o", "options"],
+                  ["j/k", t({ context: "key hint, what the key does" })`move`],
+                  ["enter", t({ context: "key hint, what the key does" })`open`],
+                  ["x", t({ context: "key hint, what the key does" })`mark`],
+                  ["s", t({ context: "key hint, what the key does" })`settle`],
+                  ["a", t({ context: "key hint, what the key does" })`archive`],
+                  ["o", t({ context: "key hint, what the key does" })`options`],
                   ["space", "leader"],
-                  ["i", "compose"],
-                  ["ctrl+p", "palette"],
+                  ["i", t({ context: "key hint, what the key does" })`compose`],
+                  ["ctrl+p", t({ context: "key hint, what the key does" })`palette`],
                 ]
               : isFocused("transcript") && ui.open?.kind === "queued"
                 ? [
-                    ["r", "retry"],
-                    ["e", "edit"],
-                    ["d", "discard"],
-                    ["h", "sidebar"],
-                    ["ctrl+p", "palette"],
+                    ["r", t({ context: "key hint, what the key does" })`retry`],
+                    ["e", t({ context: "key hint, what the key does" })`edit`],
+                    ["d", t({ context: "key hint, what the key does" })`discard`],
+                    ["h", t({ context: "key hint, what the key does" })`sidebar`],
+                    ["ctrl+p", t({ context: "key hint, what the key does" })`palette`],
                   ]
                 : isFocused(SIDE_ID)
                   ? [
                       ...entryHints.slice(0, 4),
-                      ...(sideThread()?.lineage.sideChat ? ([["i", "reply"]] as Hint[]) : []),
-                      ["h", "parent"],
-                      ["q", "close"],
+                      ...(sideThread()?.lineage.sideChat
+                        ? ([["i", t({ context: "key hint, what the key does" })`reply`]] as Hint[])
+                        : []),
+                      ["h", t({ context: "key hint, what the key does" })`parent`],
+                      ["q", t({ context: "key hint, what the key does" })`close`],
                     ]
                   : isFocused(CHANGES_ID)
                     ? [
                         ...((ui.changesView === "turns"
                           ? [
-                              ["enter", "open"],
-                              ["r", "revert"],
+                              ["enter", t({ context: "key hint, what the key does" })`open`],
+                              ["r", t({ context: "key hint, what the key does" })`revert`],
                             ]
                           : [
-                              ["j/k", "files"],
-                              ["enter", "diff"],
+                              ["j/k", t({ context: "key hint, what the key does" })`files`],
+                              ["enter", t({ context: "key hint, what the key does" })`diff`],
                             ]) as Hint[]),
-                        ["c", "commit/push"],
-                        ["< >", "views"],
-                        ["h", "thread"],
-                        ["q", "close"],
-                        ...(sideThread() ? ([["[ ]", "subagent"]] as Hint[]) : []),
+                        ["c", t`commit/push`],
+                        ["< >", t({ context: "key hint, what the key does" })`views`],
+                        ["h", t({ context: "key hint, what the key does" })`thread`],
+                        ["q", t({ context: "key hint, what the key does" })`close`],
+                        ...(sideThread()
+                          ? ([
+                              ["[ ]", t({ context: "key hint, what the key does" })`subagent`],
+                            ] as Hint[])
+                          : []),
                         ["space", "leader"],
                       ]
                     : isFocused("transcript")
-                      ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
+                      ? [
+                          ...entryHints,
+                          sideHint,
+                          ["space", "leader"],
+                          ["i", t({ context: "key hint, what the key does" })`compose`],
+                        ]
                       : [
                           ["space", "leader"],
-                          ["ctrl+p", "palette"],
+                          ["ctrl+p", t({ context: "key hint, what the key does" })`palette`],
                         ];
     drawHints(frame, x, rect.y, columns, hints);
   }

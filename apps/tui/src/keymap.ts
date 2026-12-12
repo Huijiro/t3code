@@ -12,6 +12,7 @@ import {
   compileResolvedKeybindingsConfig,
   type KeySequenceCandidate,
 } from "@t3tools/shared/keybindings";
+import { m, msg, type Msg } from "gt-i18n";
 import type { Key } from "tui";
 
 function entry(key: string, command: KeybindingCommand): KeybindingRule {
@@ -91,27 +92,29 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
 ];
 
 /** What the leader bar calls each command. */
-const HINT_LABELS: Partial<Record<KeybindingCommand, string>> = {
-  "tui.requests.focus": "answer",
-  "chat.new": "new",
-  "modelPicker.toggle": "model",
-  "tui.runMode": "run mode",
-  "tui.plan": "plan",
-  "tui.group": "group",
-  "thread.settle": "settle",
-  "tui.snooze": "snooze",
-  "tui.wake": "wake",
-  "thread.pin": "pin",
-  "tui.nextNeedsYou": "next",
-  "thread.undo": "undo",
-  "tui.draftSettings": "draft",
-  "composer.sendAndNewThread": "send + new",
-  "tui.settings": "settings",
-  "tui.threadMenu": "thread…",
-  "tui.changes": "changes",
-  "tui.thread.archive": "archive",
-  "commandPalette.toggle": "palette",
-  "thread.stop": "interrupt",
+const HINT_LABELS: Partial<Record<KeybindingCommand, string | Msg>> = {
+  "tui.requests.focus": msg({ context: "key hint, verb: answer the agent's request" })`answer`,
+  "chat.new": msg({ context: "key hint: start a new thread" })`new`,
+  "modelPicker.toggle": msg({ context: "key hint: choose the model" })`model`,
+  "tui.runMode": msg({ context: "key hint: choose the run mode" })`run mode`,
+  "tui.plan": msg({ context: "key hint: toggle plan mode" })`plan`,
+  "tui.group": msg({ context: "key hint, verb: put the thread in a group" })`group`,
+  "thread.settle": msg({ context: "key hint, verb: mark the thread settled" })`settle`,
+  "tui.snooze": msg({ context: "key hint, verb: snooze the thread" })`snooze`,
+  "tui.wake": msg({ context: "key hint, verb: wake a snoozed thread" })`wake`,
+  "thread.pin": msg({ context: "key hint, verb: pin the thread" })`pin`,
+  "tui.nextNeedsYou": msg({ context: "key hint: go to the next thread that needs you" })`next`,
+  "thread.undo": msg({ context: "key hint, verb" })`undo`,
+  "tui.draftSettings": msg({ context: "key hint: settings of the new-thread draft" })`draft`,
+  "composer.sendAndNewThread": msg({
+    context: "key hint: send, then start a new thread",
+  })`send + new`,
+  "tui.settings": msg({ context: "key hint: open settings" })`settings`,
+  "tui.threadMenu": msg({ context: "key hint: open the thread's menu" })`thread…`,
+  "tui.changes": msg({ context: "key hint: show the code changes" })`changes`,
+  "tui.thread.archive": msg({ context: "key hint, verb: archive the thread" })`archive`,
+  "commandPalette.toggle": msg({ context: "key hint: open the command palette" })`palette`,
+  "thread.stop": msg({ context: "key hint, verb: interrupt the agent" })`interrupt`,
 };
 
 /** The keys that finish an armed sequence, each once, labelled with what it runs. */
@@ -124,7 +127,8 @@ export function sequenceHints(
     const step = candidate.steps[pressed];
     if (!step) continue;
     const more = candidate.steps.length > pressed + 1 ? " …" : "";
-    hints.set(shortcutLabel(step), (HINT_LABELS[candidate.command] ?? candidate.command) + more);
+    const label = HINT_LABELS[candidate.command];
+    hints.set(shortcutLabel(step), (label === undefined ? candidate.command : m(label)) + more);
   }
   return [...hints];
 }
