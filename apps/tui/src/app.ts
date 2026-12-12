@@ -54,6 +54,7 @@ import {
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import {
   type ComposerTrigger,
   detectComposerTrigger,
@@ -95,6 +96,7 @@ import {
   codeBlocks,
   diffLines,
   entryCopyText,
+  entryOpensInApp,
   fileSection,
   entryPagerLines,
   entryPages,
@@ -129,7 +131,7 @@ import {
   createThreadMovePlanner,
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
-import { openInEditor } from "./editor.ts";
+import { openInEditor, openLink } from "./editor.ts";
 import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
 import { shortPaths } from "./links.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
@@ -2505,6 +2507,7 @@ export function mountApp<A extends AppHandle>(
         }
         return;
       case "tui.entry.open":
+        if (entry && entryOpensInApp(entry)) return void openInApp(thread);
         if (!entry || !entryPages(entry)) return;
         ui.pager = openPager(pagerTitle(entry), entryCopyText(entry), (frame, columns) =>
           entryPagerLines(frame, entry, columns),
@@ -2521,6 +2524,22 @@ export function mountApp<A extends AppHandle>(
       case "tui.entry.copyCode":
         return copyCode(entry);
     }
+  }
+
+  /**
+   * The thread in the desktop app, which draws what the terminal can't. Over SSH, or where no
+   * desktop app takes the link, the hosted app's link is copied instead.
+   */
+  async function openInApp(thread: EnvironmentThreadShell) {
+    const path = `threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.id)}`;
+    if (isLocalEnvironment(thread.environmentId) && (await openLink(`t3code://${path}`))) {
+      notice("Opened the thread in T3 Code.");
+    } else {
+      const url = `${DEFAULT_HOSTED_APP_URL}/${path}`;
+      app!.frame.copy(url);
+      notice(`Copied ${url}`);
+    }
+    redraw();
   }
 
   function copyCode(entry: ThreadFeedEntry | undefined) {

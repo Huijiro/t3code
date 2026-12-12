@@ -35,3 +35,24 @@ export function openInEditor(path: string): string | null {
   }
   return error;
 }
+
+/**
+ * Hands a link to the desktop's opener, unless this is an SSH session, whose desktop is elsewhere.
+ * Resolves whether it went.
+ */
+export function openLink(url: string): Promise<boolean> {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return Promise.resolve(false);
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- the TUI's UI code runs outside Effect.
+  const platform = process.platform;
+  const [command, args] =
+    platform === "darwin"
+      ? ["open", [url]]
+      : platform === "win32"
+        ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.spawn(command, args, { stdio: "ignore" });
+    child.once("error", () => resolve(false));
+    child.once("exit", (code) => resolve(code === 0));
+  });
+}

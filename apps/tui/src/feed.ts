@@ -64,10 +64,18 @@ export function entryCopyText(entry: ThreadFeedEntry): string {
       return entry.summary;
     case "run-fold":
       return entry.label;
+    case "sent-message":
+      return entry.text;
+    case "viewed-images":
+      return entry.images.map((image) => image.path).join("\n");
     default:
       return "";
   }
 }
+
+/** Entries the terminal can't draw, which `o` opens in T3 Code instead. */
+export const entryOpensInApp = (entry: ThreadFeedEntry) =>
+  entry.type === "html-render" || entry.type === "mcp-app" || entry.type === "viewed-images";
 
 /** A message's fenced code blocks, for `c` to copy one. */
 export function codeBlocks(entry: ThreadFeedEntry): Array<{ language: string; code: string }> {
@@ -347,19 +355,41 @@ export function createFeedRenderer() {
           ],
           spin: 0,
         };
-      default:
-        source = entry.type;
+      case "sent-message": {
+        const sent = entry.text;
+        source = `s\u0000${sent}`;
+        layout = () => {
+          const lines = markdown!.lines(autolinkMarkdown(sent), columns);
+          while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
+          return {
+            lines: [stepRow("", "↗", muted, "Sent to another thread"), ...lines],
+            spin: -1,
+          };
+        };
+        break;
+      }
+      case "viewed-images": {
+        const names = entry.images.map((image) => shortPaths(image.path)).join(", ");
+        source = `v\u0000${names}`;
         layout = () => ({
-          lines: [
-            stepRow(
-              STEP_INDENT,
-              "▣",
-              muted,
-              `${entry.type.replace("-", " ")} · open it in the app`,
-            ),
-          ],
+          lines: [stepRow(STEP_INDENT, "▣", muted, `Viewed ${names} · o opens in T3 Code`)],
           spin: -1,
         });
+        break;
+      }
+      case "html-render":
+      case "mcp-app": {
+        const label =
+          entry.type === "html-render"
+            ? entry.render.title
+            : `${entry.app.server} · ${entry.app.tool}`;
+        source = `c\u0000${label}`;
+        layout = () => ({
+          lines: [stepRow(STEP_INDENT, "▣", muted, `${label} · o opens in T3 Code`)],
+          spin: -1,
+        });
+        break;
+      }
     }
     const key = `${entry.id}\u0000${columns}`;
     const cached = cache.get(key);
