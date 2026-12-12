@@ -2213,6 +2213,8 @@ export function mountApp<A extends AppHandle>(
     const { thread, count, view } = pane;
     const feedKey = keyOf(thread);
     const cursor = ui.feedCursor.get(feedKey) ?? count - 1;
+    // Scrolled by lines, nothing shows as selected: the first J/K picks the entry at the top.
+    const scrolled = ui.freeScroll.has(feedKey);
     const move = (to: number) => {
       ui.freeScroll.delete(feedKey);
       ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, to)));
@@ -2220,9 +2222,9 @@ export function mountApp<A extends AppHandle>(
     const entry = shownEntries(registry.get(feedAtom(refOf(thread))))[cursor];
     switch (command) {
       case "tui.entry.next":
-        return move(cursor + 1);
+        return move(scrolled ? cursor : cursor + 1);
       case "tui.entry.previous":
-        return move(cursor - 1);
+        return move(scrolled ? cursor : cursor - 1);
       case "tui.entry.first":
         return move(0);
       case "tui.entry.last":
@@ -2515,7 +2517,7 @@ export function mountApp<A extends AppHandle>(
             if (reach > offset + rect.rows) offset = Math.min(start, reach - rect.rows);
           }
           offset = Math.max(0, Math.min(offset, Math.max(0, lines.length - rect.rows)));
-          if (focused) {
+          if (focused && !ui.freeScroll.has(feedKey)) {
             for (let y = Math.max(start, offset); y < Math.min(end, offset + rect.rows); y++) {
               text(frame, rect.x, rect.y + y - offset, "▌", frame.theme.primary);
             }
@@ -2603,8 +2605,11 @@ export function mountApp<A extends AppHandle>(
       return;
     }
     ui.freeScroll.add(feedKey);
-    let entry = 0;
-    while (entry + 1 < view.starts.length && view.starts[entry + 1]! <= offset) entry++;
+    // The first entry that starts on screen; else the one filling it.
+    let entry = view.starts.findIndex((start) => start >= offset);
+    if (entry < 0 || view.starts[entry]! >= offset + view.rows) {
+      entry = Math.max(0, (entry < 0 ? view.starts.length : entry) - 1);
+    }
     ui.feedCursor.set(feedKey, entry);
   }
 
