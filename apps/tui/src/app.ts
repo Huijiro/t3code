@@ -40,6 +40,7 @@ import {
   type Frame,
   Input,
   type Key,
+  type Line,
   matchesShortcut,
   paint,
   type Rect,
@@ -1814,7 +1815,8 @@ export function mountApp<A extends AppHandle>(
     const feedKey = keyOf(thread);
     const feed = atoms.get(feedAtom(ref));
     const entries = shownEntries(feed);
-    const columns = rect.columns - 2;
+    // The last column is kept for the scroll thumb, so text never reflows when it shows.
+    const columns = rect.columns - 3;
     const now = Date.now();
     const waiting = threadMarker(thread, new Date(now).toISOString()).marker === "needs";
     const layout = feeds.layout(
@@ -1891,8 +1893,38 @@ export function mountApp<A extends AppHandle>(
         }
         ui.feedOffset.set(feedKey, offset);
         drawLines(frame, { ...rect, x: rect.x + 2, columns }, lines, offset);
+        drawScrollState(frame, rect, lines, offset, focused);
       },
     );
+  }
+
+  /** A thumb at the right edge for where the view is, and what's left below once you scroll up. */
+  function drawScrollState(
+    frame: Frame,
+    rect: Rect,
+    lines: ReadonlyArray<Line>,
+    offset: number,
+    focused: boolean,
+  ) {
+    const total = lines.length;
+    const most = total - rect.rows;
+    if (most <= 0 || rect.rows < 3) return;
+    const thumb = Math.max(1, Math.round((rect.rows * rect.rows) / total));
+    const top = Math.round(((rect.rows - thumb) * offset) / most);
+    const x = rect.x + rect.columns - 1;
+    for (let row = top; row < top + thumb; row++)
+      text(frame, x, rect.y + row, "┃", frame.theme.muted);
+    // Blank padding under the last entry isn't more to read.
+    let end = total;
+    while (end > 0 && lines[end - 1]!.length === 0) end--;
+    const below = end - (offset + rect.rows);
+    if (below <= 0) return;
+    const latest = focused ? keymap().label("tui.entry.last", keyContext()) : null;
+    const label = ` ↓ ${below} more${latest ? ` · ${latest} latest` : ""} `;
+    text(frame, x - 1 - widthOf(label), rect.y + rect.rows - 1, label, {
+      ...frame.theme.muted,
+      inverse: true,
+    });
   }
 
   /** A subagent read-only: its title and status over its transcript, with no composer. */
