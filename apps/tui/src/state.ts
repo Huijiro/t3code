@@ -1,6 +1,9 @@
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentCatalogAtoms } from "@t3tools/client-runtime/state/connections";
+import { createGitEnvironmentAtoms } from "@t3tools/client-runtime/state/git";
+import { createPullRequestEnvironmentAtoms } from "@t3tools/client-runtime/state/pull-requests";
+import { createVcsEnvironmentAtoms } from "@t3tools/client-runtime/state/vcs";
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
@@ -34,6 +37,11 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "./runtime.ts";
 
 export const environmentCatalog = createEnvironmentCatalogAtoms(connectionAtomRuntime);
+/** A project's branches, for a new thread's worktree. */
+export const vcsEnvironment = createVcsEnvironmentAtoms(connectionAtomRuntime);
+/** Checks out a pull request's worktree for a thread started from it. */
+export const gitEnvironment = createGitEnvironmentAtoms(connectionAtomRuntime);
+export const pullRequestEnvironment = createPullRequestEnvironmentAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
 export const environmentSession = createEnvironmentSessionAtoms(connectionAtomRuntime);
 

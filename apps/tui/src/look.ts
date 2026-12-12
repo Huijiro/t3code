@@ -85,8 +85,11 @@ export function drawSpread(
   right: string,
   rightStyle: StyleInput,
 ) {
-  const rightWidth = Math.min(widthOf(right), rect.columns);
-  const room = Math.max(0, rect.columns - rightWidth - (right ? 2 : 0));
+  // A long right side, such as a branch name, leaves the left at least half the row.
+  const leftNeeds = Math.min(widthOf(left), Math.floor(rect.columns / 2));
+  const shown = truncate(right, Math.max(0, rect.columns - leftNeeds - (right ? 2 : 0)));
+  const rightWidth = widthOf(shown);
+  const room = Math.max(0, rect.columns - rightWidth - (shown ? 2 : 0));
   if (room > 0) text(frame, rect.x, y, truncate(left, room), leftStyle);
-  if (right) text(frame, rect.x + rect.columns - rightWidth, y, right, rightStyle, rect);
+  if (shown) text(frame, rect.x + rect.columns - rightWidth, y, shown, rightStyle, rect);
 }

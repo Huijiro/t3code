@@ -4,6 +4,7 @@ import {
   ModelSelection,
   ProjectId,
   ProviderInteractionMode,
+  PullRequestContextMetadata,
   RuntimeMode,
   ThreadGroup,
 } from "@t3tools/contracts";
@@ -18,6 +19,17 @@ const NewThreadDraft = Schema.Struct({
   runtimeMode: Schema.NullOr(RuntimeMode),
   interactionMode: ProviderInteractionMode,
   group: Schema.NullOr(ThreadGroup),
+  workspaceMode: Schema.optional(Schema.NullOr(Schema.Literals(["local", "worktree"]))),
+  baseBranch: Schema.optional(Schema.NullOr(Schema.String)),
+  startFromOrigin: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  pullRequest: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        reference: Schema.String,
+        metadata: Schema.NullOr(PullRequestContextMetadata),
+      }),
+    ),
+  ),
 });
 
 const Stored = Schema.fromJsonString(

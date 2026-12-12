@@ -4,6 +4,7 @@ import {
   ModelSelection,
   ProjectId,
   ProviderInteractionMode,
+  PullRequestContextMetadata,
   RuntimeMode,
   ThreadGroup,
   ThreadId,
@@ -25,6 +26,22 @@ const QueuedThread = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   group: Schema.NullOr(ThreadGroup),
   createdAt: Schema.String,
+  /** A new worktree to run in; absent runs in the project folder. */
+  worktree: Schema.optional(
+    Schema.Struct({
+      projectCwd: Schema.String,
+      baseBranch: Schema.String,
+      startFromOrigin: Schema.Boolean,
+    }),
+  ),
+  /** A pull request to check out in its own worktree and run there. */
+  pullRequest: Schema.optional(
+    Schema.Struct({
+      projectCwd: Schema.String,
+      reference: Schema.String,
+      metadata: Schema.NullOr(PullRequestContextMetadata),
+    }),
+  ),
   /** Why the machine refused it; it then waits for a retry instead of sending again by itself. */
   error: Schema.NullOr(Schema.String),
 });

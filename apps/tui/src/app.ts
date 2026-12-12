@@ -12,7 +12,10 @@ import {
 import {
   defaultNewThreadModel,
   defaultNewThreadRuntimeMode,
+  defaultWorkspaceMode,
+  projectSettingsOf,
 } from "@t3tools/client-runtime/new-thread-defaults";
+import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { type AtomCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -30,11 +33,14 @@ import {
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
+  type PullRequestContextMetadata,
+  type PullRequestListEntry,
   type RuntimeMode,
   type ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import {
   drawLines,
   type Frame,
@@ -96,12 +102,20 @@ import {
   environmentProjects,
   feedAtom,
   type FeedView,
+  gitEnvironment,
+  pullRequestEnvironment,
   serverEnvironment,
   threadEnvironment,
   threadKey,
   type ThreadRef,
   threadShells,
+  vcsEnvironment,
 } from "./state.ts";
+
+const randomHex = (bytes: number) =>
+  Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 
 const RUNTIME_MODES: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }> = [
   { mode: "approval-required", label: "Supervised" },
@@ -124,6 +138,17 @@ interface NewThreadDraft {
   interactionMode: ProviderInteractionMode;
   /** The group the thread starts in. */
   group: ThreadGroup | null;
+  /** null follows the project's default. */
+  workspaceMode?: "local" | "worktree" | null;
+  /** The new worktree's base; null takes the checkout's current branch. */
+  baseBranch?: string | null;
+  /** null follows the project's `newWorktreesStartFromOrigin`. */
+  startFromOrigin?: boolean | null;
+  /** A pull request the thread starts from, in its own worktree at the PR's head. */
+  pullRequest?: {
+    readonly reference: string;
+    readonly metadata: PullRequestContextMetadata | null;
+  } | null;
 }
 
 type Open =
@@ -419,21 +444,83 @@ export function mountApp<A extends AppHandle>(
       runtimeMode: previous?.runtimeMode ?? null,
       interactionMode: previous?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       group: previous?.group ?? null,
+      workspaceMode: previous?.workspaceMode ?? null,
+      baseBranch: previous?.baseBranch ?? null,
+      startFromOrigin: previous?.startFromOrigin ?? null,
+      pullRequest: null,
     };
     ui.open = { kind: "draft" };
     focus("composer");
     redraw();
   }
 
+  /** The project's branches, read while a draft or its branch picker shows them. */
+  function projectRefs(target: EnvironmentProject | null) {
+    if (target === null || target.workspaceRoot === "") return null;
+    const result = atoms.get(
+      vcsEnvironment.listRefs({
+        environmentId: target.environmentId,
+        input: { cwd: target.workspaceRoot, refKind: "local", limit: 200 },
+      }),
+    );
+    return AsyncResult.getOrElse(result, () => null);
+  }
+
+  /** A typed pull request reference, looked up for its number and title. */
+  function resolvedPullRequest(
+    target: EnvironmentProject | null,
+    pullRequest: NewThreadDraft["pullRequest"],
+  ): PullRequestContextMetadata | null {
+    if (!pullRequest) return null;
+    if (pullRequest.metadata || target === null) return pullRequest.metadata;
+    const result = atoms.get(
+      gitEnvironment.pullRequestResolution({
+        environmentId: target.environmentId,
+        input: { cwd: target.workspaceRoot, reference: pullRequest.reference },
+      }),
+    );
+    const found = AsyncResult.getOrElse(result, () => null)?.pullRequest;
+    return found ? { ...found, isDraft: false } : null;
+  }
+
   function draftSettings(draft: NewThreadDraft) {
     const draftProject = project(draft.environmentId, draft.projectId);
     const draftConfig = config(draft.environmentId);
+    const refs = projectRefs(draftProject);
+    const currentBranch = refs?.refs.find((ref) => ref.current)?.name ?? null;
+    const workspaceMode: "local" | "worktree" = draft.pullRequest
+      ? "worktree"
+      : refs?.isRepo === false
+        ? "local"
+        : (draft.workspaceMode ?? defaultWorkspaceMode(draftConfig, draftProject));
     return {
       project: draftProject,
       config: draftConfig,
       model: draft.modelSelection ?? defaultNewThreadModel(draftConfig, draftProject),
       runtimeMode: draft.runtimeMode ?? defaultNewThreadRuntimeMode(draftConfig, draftProject),
+      pullRequest: resolvedPullRequest(draftProject, draft.pullRequest),
+      /** null until the project's branches are read; false for a folder outside Git. */
+      isRepo: refs?.isRepo ?? null,
+      workspaceMode,
+      baseBranch: draft.baseBranch ?? currentBranch,
+      startFromOrigin:
+        refs?.isRepo !== false &&
+        (draft.startFromOrigin ??
+          projectSettingsOf(draftConfig, draftProject).newWorktreesStartFromOrigin),
     };
+  }
+
+  /** Where a draft runs, in a few words: "this checkout", "new worktree off main", "PR #12". */
+  function workspaceLabel(draft: NewThreadDraft, resolved: ReturnType<typeof draftSettings>) {
+    if (draft.pullRequest) {
+      const pr = resolved.pullRequest;
+      return pr ? `PR #${pr.number} · ${pr.title}` : `PR ${draft.pullRequest.reference}`;
+    }
+    if (resolved.workspaceMode === "local") {
+      return resolved.isRepo === false ? "project folder (not Git)" : "this checkout";
+    }
+    const base = resolved.baseBranch ?? "the current branch";
+    return `new worktree off ${base}${resolved.startFromOrigin ? ", fresh from the remote" : ""}`;
   }
 
   async function sendDraft(message: string, keepDrafting: boolean) {
@@ -461,6 +548,23 @@ export function mountApp<A extends AppHandle>(
       interactionMode: draft.interactionMode,
       group: draft.group && groupsEnabled(environmentId) ? draft.group : null,
       createdAt: new Date().toISOString(),
+      ...(draft.pullRequest
+        ? {
+            pullRequest: {
+              projectCwd: resolved.project.workspaceRoot,
+              reference: draft.pullRequest.reference,
+              metadata: resolved.pullRequest,
+            },
+          }
+        : resolved.workspaceMode === "worktree"
+          ? {
+              worktree: {
+                projectCwd: resolved.project.workspaceRoot,
+                baseBranch: resolved.baseBranch ?? "HEAD",
+                startFromOrigin: resolved.startFromOrigin,
+              },
+            }
+          : {}),
       error: null,
     };
     // The queue first, so a send survives a lost connection or a closed TUI.
@@ -488,6 +592,40 @@ export function mountApp<A extends AppHandle>(
   async function deliver(item: QueuedThread) {
     if (delivering.has(item.threadId)) return;
     delivering.add(item.threadId);
+    const refuse = (error: string) => {
+      delivering.delete(item.threadId);
+      // Offline again: it waits for the next connection. Otherwise the machine refused it.
+      if (connectedEnvironments.has(item.environmentId)) {
+        outbox.update(item.threadId, { error });
+        notice(`"${truncate(item.title, 30)}" could not start · r retries it`);
+      }
+      redraw();
+    };
+    let checkout: { readonly branch: string; readonly worktreePath: string } | null = null;
+    let pullRequest = item.pullRequest?.metadata ?? null;
+    if (item.pullRequest) {
+      const prepared = await runAtomCommand(
+        registry,
+        gitEnvironment.preparePullRequestThread,
+        {
+          environmentId: item.environmentId,
+          input: {
+            cwd: item.pullRequest.projectCwd,
+            reference: item.pullRequest.reference,
+            mode: "worktree",
+          },
+        },
+        { reportFailure: false },
+      );
+      if (prepared._tag !== "Success") return refuse("The pull request could not be checked out.");
+      if (!prepared.value.worktreePath || !prepared.value.isOnPullRequestHead) {
+        return refuse(
+          "The PR's worktree has local changes and could not move to the PR's head. Resolve them, then retry.",
+        );
+      }
+      checkout = { branch: prepared.value.branch, worktreePath: prepared.value.worktreePath };
+      pullRequest ??= { ...prepared.value.pullRequest, isDraft: false };
+    }
     const result = await runAtomCommand(
       registry,
       threadEnvironment.startTurn,
@@ -495,7 +633,20 @@ export function mountApp<A extends AppHandle>(
         environmentId: item.environmentId,
         input: {
           threadId: item.threadId,
-          message: { messageId: item.messageId, role: "user", text: item.text, attachments: [] },
+          message: {
+            messageId: item.messageId,
+            role: "user",
+            text: item.text,
+            attachments: [],
+            ...(pullRequest
+              ? {
+                  context: {
+                    version: 1 as const,
+                    records: [pullRequestComposerContext(pullRequest, crypto.randomUUID())],
+                  },
+                }
+              : {}),
+          },
           modelSelection: item.modelSelection,
           titleSeed: item.title,
           runtimeMode: item.runtimeMode,
@@ -507,24 +658,31 @@ export function mountApp<A extends AppHandle>(
               modelSelection: item.modelSelection,
               runtimeMode: item.runtimeMode,
               interactionMode: item.interactionMode,
-              branch: null,
-              worktreePath: null,
+              branch: checkout?.branch ?? null,
+              worktreePath: checkout?.worktreePath ?? null,
               createdAt: item.createdAt,
               ...(item.group ? { group: item.group } : {}),
             },
+            ...(item.worktree
+              ? {
+                  prepareWorktree: {
+                    projectCwd: item.worktree.projectCwd,
+                    baseBranch: item.worktree.baseBranch,
+                    branch: buildTemporaryWorktreeBranchName(randomHex),
+                    ...(item.worktree.startFromOrigin ? { startFromOrigin: true } : {}),
+                  },
+                  runSetupScript: true,
+                }
+              : {}),
           },
           createdAt: item.createdAt,
         },
       },
       { reportFailure: false },
     );
+    if (result._tag !== "Success") return refuse("The machine refused to start it.");
     delivering.delete(item.threadId);
-    if (result._tag === "Success") started(item);
-    // Offline again: it waits for the next connection. Otherwise the machine refused it.
-    else if (connectedEnvironments.has(item.environmentId)) {
-      outbox.update(item.threadId, { error: "The machine refused to start it." });
-      notice(`"${truncate(item.title, 30)}" could not start · r retries it`);
-    }
+    started(item);
     redraw();
   }
 
@@ -1280,11 +1438,8 @@ export function mountApp<A extends AppHandle>(
   }
 
   function projectPicker() {
-    if (ui.open?.kind !== "draft" || ui.draft === null) {
-      notice("Draft settings apply to a new thread: leader c starts one.");
-      return;
-    }
-    const draft = ui.draft;
+    const draft = openDraft();
+    if (!draft) return;
     const projects = registry.get(environmentProjects.projectsAtom);
     ui.picker = openPicker(
       "Project",
@@ -1299,8 +1454,245 @@ export function mountApp<A extends AppHandle>(
         draft.projectId = projectId;
         draft.modelSelection = null;
         draft.runtimeMode = null;
+        // Both belonged to the old project.
+        draft.baseBranch = null;
+        draft.pullRequest = null;
       },
       draft.projectId ? JSON.stringify([draft.environmentId, draft.projectId]) : undefined,
+    );
+  }
+
+  function openDraft() {
+    if (ui.open?.kind === "draft" && ui.draft !== null) return ui.draft;
+    notice("Draft settings apply to a new thread: leader c starts one.");
+    return null;
+  }
+
+  /** Lists "Loading…" in a picker until the query answers, then what it found. */
+  function fillWhenLoaded<A, E>(
+    picker: Picker,
+    atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+    items: (value: A) => ReadonlyArray<PickerItem>,
+    failed: string,
+  ) {
+    picker.items = [{ value: "", label: "Loading…", unavailable: "Loading" }, ...picker.items];
+    const kept = picker.items.slice(1);
+    let release: (() => void) | null = null;
+    const check = () => {
+      const result = registry.get(atom);
+      if (ui.picker !== picker) release?.();
+      else if (result._tag === "Success") {
+        picker.items = [...items(result.value), ...kept];
+        release?.();
+      } else if (result._tag === "Failure") {
+        picker.items = [{ value: "", label: failed, unavailable: failed }, ...kept];
+        release?.();
+      } else return;
+      release = null;
+      redraw();
+    };
+    release = registry.subscribe(atom, check);
+    check();
+  }
+
+  /** Leader o: where a new thread runs, and how it starts. */
+  function draftSettingsMenu(selected?: string) {
+    const draft = openDraft();
+    if (!draft) return;
+    const resolved = draftSettings(draft);
+    const inWorktree = resolved.workspaceMode === "worktree";
+    const worktreeOnly = draft.pullRequest
+      ? { unavailable: "The pull request decides" }
+      : inWorktree
+        ? {}
+        : { unavailable: "Only for a new worktree" };
+    const again = (value: string) => draftSettingsMenu(value);
+    const items: Array<PickerItem & { readonly run: () => void }> = [
+      {
+        value: "project",
+        label: "Project",
+        detail: resolved.project?.title ?? "none",
+        run: projectPicker,
+      },
+      {
+        value: "workspace",
+        label: "Workspace",
+        detail: inWorktree ? "new worktree" : "this checkout",
+        ...(draft.pullRequest
+          ? { unavailable: "The pull request decides" }
+          : resolved.isRepo === false
+            ? { unavailable: "Not a Git repository" }
+            : {}),
+        run: () => {
+          draft.workspaceMode = inWorktree ? "local" : "worktree";
+          again("workspace");
+        },
+      },
+      {
+        value: "base",
+        label: "Base branch",
+        detail: resolved.baseBranch ?? "current branch",
+        ...worktreeOnly,
+        run: branchPicker,
+      },
+      {
+        value: "origin",
+        label: "Start from remote",
+        detail: resolved.startFromOrigin ? "on" : "off",
+        ...worktreeOnly,
+        run: () => {
+          draft.startFromOrigin = !resolved.startFromOrigin;
+          again("origin");
+        },
+      },
+      draft.pullRequest
+        ? {
+            value: "pr",
+            label: "Drop the pull request",
+            detail: workspaceLabel(draft, resolved),
+            run: () => {
+              draft.pullRequest = null;
+              again("pr");
+            },
+          }
+        : { value: "pr", label: "From a pull request…", run: pullRequestPicker },
+      { value: "model", label: "Model…", run: modelPicker },
+      {
+        value: "mode",
+        label: "Run mode…",
+        detail: runtimeModeLabel(resolved.runtimeMode),
+        run: runModePicker,
+      },
+      {
+        value: "plan",
+        label: "Plan mode",
+        detail: draft.interactionMode === "plan" ? "on" : "off",
+        run: () => {
+          togglePlan();
+          again("plan");
+        },
+      },
+    ];
+    ui.picker = openPicker(
+      "New thread",
+      items,
+      (value) => items.find((item) => item.value === value)?.run(),
+      selected,
+    );
+  }
+
+  function branchPicker() {
+    const draft = openDraft();
+    const target = draft ? project(draft.environmentId, draft.projectId) : null;
+    if (!draft || !target) return;
+    const resolved = draftSettings(draft);
+    const picker = openPicker(
+      "Base branch",
+      [],
+      (name) => {
+        draft.baseBranch = name;
+        draftSettingsMenu("base");
+      },
+      resolved.baseBranch ?? undefined,
+      {
+        create: {
+          label: (name) => `Use "${name}"`,
+          run: (name) => {
+            draft.baseBranch = name;
+            draftSettingsMenu("base");
+          },
+        },
+      },
+    );
+    ui.picker = picker;
+    fillWhenLoaded(
+      picker,
+      vcsEnvironment.listRefs({
+        environmentId: target.environmentId,
+        input: { cwd: target.workspaceRoot, refKind: "local", limit: 200 },
+      }),
+      (refs) =>
+        refs.refs.map((ref) => ({
+          value: ref.name,
+          label: ref.name,
+          ...(ref.current
+            ? { detail: "current" }
+            : ref.isDefault
+              ? { detail: "default" }
+              : ref.worktreePath
+                ? { detail: shortPaths(ref.worktreePath) }
+                : {}),
+        })),
+      "Couldn't read the branches",
+    );
+  }
+
+  /** A new thread in its own worktree at a pull request's head; type a number or URL too. */
+  function pullRequestPicker() {
+    const draft = ui.open?.kind === "draft" ? ui.draft : null;
+    const target = draft ? project(draft.environmentId, draft.projectId) : startingProject();
+    if (!target) {
+      notice("Open a project first: a pull request belongs to one.");
+      return;
+    }
+    const start = (reference: string, metadata: PullRequestContextMetadata | null) => {
+      if (!draft || draft.projectId !== target.id) {
+        beginDraft(ui.draft);
+        ui.draft!.environmentId = target.environmentId;
+        ui.draft!.projectId = target.id;
+      }
+      ui.draft!.pullRequest = { reference, metadata };
+      ui.draft!.baseBranch = null;
+    };
+    const picker = openPicker(
+      `Pull request in ${target.title}`,
+      [],
+      (url) => {
+        const entry = entries.get(url);
+        if (!entry) return;
+        start(entry.url, {
+          number: entry.number,
+          title: entry.title,
+          url: entry.url,
+          headBranch: entry.headBranch,
+          baseBranch: entry.baseBranch,
+          state: entry.state,
+          isDraft: entry.isDraft,
+        });
+      },
+      undefined,
+      {
+        create: {
+          label: (typed) => `Use pull request "${typed}"`,
+          run: (typed) => start(typed.replace(/^#/, ""), null),
+        },
+      },
+    );
+    const entries = new Map<string, PullRequestListEntry>();
+    ui.picker = picker;
+    fillWhenLoaded(
+      picker,
+      pullRequestEnvironment.list({
+        environmentId: target.environmentId,
+        input: { state: "open", projectId: target.id, limit: 100 },
+      }),
+      (list) => {
+        if (list.entries.length === 0) {
+          const why = list.errors[0]?.message ?? "No open pull requests";
+          return [{ value: "", label: `${why}: type a number or URL`, unavailable: why }];
+        }
+        return list.entries.map((entry) => {
+          entries.set(entry.url, entry);
+          return {
+            value: entry.url,
+            label: `#${entry.number} ${entry.title}`,
+            detail: [entry.isDraft ? "draft" : null, entry.author?.login, entry.headBranch]
+              .filter(Boolean)
+              .join(" · "),
+          };
+        });
+      },
+      "Couldn't list pull requests: type a number or URL",
     );
   }
 
@@ -1317,7 +1709,13 @@ export function mountApp<A extends AppHandle>(
       { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
       { value: "group", label: "Group…", group: "Actions", run: groupMenu },
       { value: "thread", label: "Thread actions…", group: "Actions", run: threadMenu },
-      { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
+      { value: "draft", label: "Draft settings…", group: "Actions", run: draftSettingsMenu },
+      {
+        value: "pr",
+        label: "New thread from pull request…",
+        group: "Actions",
+        run: pullRequestPicker,
+      },
       { value: "settings", label: "Settings…", group: "Actions", run: settingsPicker },
       { value: "layout", label: "Layout…", group: "Actions", run: layoutPicker },
       ...(ui.closedTiles.size > 0
@@ -1451,7 +1849,7 @@ export function mountApp<A extends AppHandle>(
     "thread.pin": () => void pin(),
     "tui.nextNeedsYou": nextNeedingYou,
     "thread.undo": () => void undo(),
-    "tui.draftSettings": projectPicker,
+    "tui.draftSettings": draftSettingsMenu,
     "tui.settings": settingsPicker,
     "tui.threadMenu": threadMenu,
     "tui.focus.left": () => focusToward("left"),
@@ -2660,6 +3058,7 @@ export function mountApp<A extends AppHandle>(
     );
     const choices: ReadonlyArray<Hint> = [
       ["o", `${"project".padEnd(10)}${resolved.project?.title ?? "none"}`],
+      [" ", `${"workspace".padEnd(10)}${workspaceLabel(draft, resolved)}`],
       ["m", `${"model".padEnd(10)}${draftModel?.label ?? resolved.model?.model ?? "none"}`],
       ["r", `${"run mode".padEnd(10)}${runtimeModeLabel(resolved.runtimeMode)}`],
       ["t", `${"plan".padEnd(10)}${draft.interactionMode === "plan" ? "on" : "off"}`],
@@ -2676,10 +3075,14 @@ export function mountApp<A extends AppHandle>(
     text(frame, left, body.y + 3, "LEADER +", frame.theme.muted);
     choices.forEach(([key, label], index) => {
       if (body.y + 4 + index >= body.y + body.rows) return;
-      drawHints(frame, left, body.y + 4 + index, body.columns - 4, [[key, label]]);
+      const columns = body.columns - 4;
+      drawHints(frame, left, body.y + 4 + index, columns, [
+        [key, truncate(label, columns - widthOf(key) - 1)],
+      ]);
     });
-    if (body.y + 10 < body.y + body.rows) {
-      drawHints(frame, left, body.y + 10, body.columns - 4, [
+    const after = 5 + choices.length;
+    if (after < body.rows) {
+      drawHints(frame, left, body.y + after, body.columns - 4, [
         ["leader enter", "sends and opens a fresh draft"],
       ]);
     }
