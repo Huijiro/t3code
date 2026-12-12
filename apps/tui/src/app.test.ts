@@ -120,11 +120,20 @@ function mount(shells: ReadonlyArray<EnvironmentThreadShell> = [thread], columns
   return { app: test!, [Symbol.dispose]: dispose };
 }
 
+/** The app opens on its home screen; these tests start in the first thread instead. */
+function openFirstThread(app: ReturnType<typeof createTestApp>) {
+  app.settle();
+  app.focus("sidebar");
+  app.press("j");
+  app.press("enter");
+  app.settle();
+}
+
 describe("key routing", () => {
   it("typing in the composer never answers a request", () => {
     using mounted = mount();
     const { app } = mounted;
-    app.settle();
+    openFirstThread(app);
     expect(app.focused()).toMatch(/^composer/);
     expect(app.find("rm -rf dist")).not.toBeNull();
 
@@ -140,7 +149,7 @@ describe("key routing", () => {
   it("the key after the leader goes to the leader, not the composer", () => {
     using mounted = mount();
     const { app } = mounted;
-    app.settle();
+    openFirstThread(app);
 
     app.press("ctrl+space");
     app.press("a");
@@ -165,7 +174,7 @@ describe("subagents", () => {
   it("a subagent opens read-only beside its parent, and q closes it", () => {
     using mounted = mount([thread, child], 160);
     const { app } = mounted;
-    app.settle();
+    openFirstThread(app);
     app.focus("sidebar");
     app.press("j");
     app.settle();

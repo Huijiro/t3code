@@ -3028,81 +3028,77 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
+  /** Home: the new-thread draft, as desktop shows it, a question over a message box. */
   function drawDraft(frame: Frame, rect: Rect) {
     pending = [];
     if (ui.draft === null) beginDraft();
     const draft = ui.draft!;
-    const resolved = draftSettings(draft);
-    const environmentLabel = registry
-      .get(connectionSummaryAtom)
-      .environments.find((environment) => environment.environmentId === draft.environmentId)?.label;
-    const inputRows = composerRows(DRAFT_KEY, rect.columns - 6);
-    const [title, rule, body, input, status] = cut(rect, "rows", [1, 1, -1, inputRows, 1]);
-    drawSpread(
-      frame,
-      { ...title, x: title.x + 1, columns: title.columns - 2 },
-      title.y,
-      "New thread",
-      { bold: true },
-      [resolved.project?.title ?? "no project", environmentLabel, draft.group?.name]
-        .filter(Boolean)
-        .join(" · "),
-      frame.theme.muted,
-    );
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
-    const draftConfig = config(draft.environmentId);
-    const draftModel = findModelOption(
-      draftConfig,
-      buildModelOptions(draftConfig, resolved.model, draft.projectId),
-      resolved.model,
-    );
-    const choices: ReadonlyArray<Hint> = [
-      ["o", `${"project".padEnd(10)}${resolved.project?.title ?? "none"}`],
-      [" ", `${"workspace".padEnd(10)}${workspaceLabel(draft, resolved)}`],
-      ["m", `${"model".padEnd(10)}${draftModel?.label ?? resolved.model?.model ?? "none"}`],
-      ["r", `${"run mode".padEnd(10)}${runtimeModeLabel(resolved.runtimeMode)}`],
-      ["t", `${"plan".padEnd(10)}${draft.interactionMode === "plan" ? "on" : "off"}`],
-      ["g", `${"group".padEnd(10)}${draft.group?.name ?? "none"}`],
-    ];
-    const left = body.x + 2;
-    text(
-      frame,
-      left,
-      body.y + 1,
-      "Type the first message and press enter to start.",
-      frame.theme.muted,
-    );
-    text(frame, left, body.y + 3, "LEADER +", frame.theme.muted);
-    choices.forEach(([key, label], index) => {
-      if (body.y + 4 + index >= body.y + body.rows) return;
-      const columns = body.columns - 4;
-      drawHints(frame, left, body.y + 4 + index, columns, [
-        [key, truncate(label, columns - widthOf(key) - 1)],
-      ]);
-    });
-    const after = 5 + choices.length;
-    if (after < body.rows) {
-      drawHints(frame, left, body.y + after, body.columns - 4, [
-        ["leader enter", "sends and opens a fresh draft"],
-      ]);
+    // Opened before the projects arrived: the draft takes one as soon as there is one.
+    if (draft.projectId === null) {
+      const start = startingProject();
+      if (start) {
+        draft.environmentId = start.environmentId;
+        draft.projectId = start.id;
+      }
     }
-    pane(frame, { ...body, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
+    const resolved = draftSettings(draft);
+    const columns = Math.max(20, Math.min(rect.columns - 4, 100));
+    const x = rect.x + Math.floor((rect.columns - columns) / 2);
+    const inputRows = composerRows(DRAFT_KEY, columns - 6);
+    const height = 2 + inputRows + 1 + 2 + 1;
+    let y = rect.y + Math.max(0, Math.floor((rect.rows - height) / 2) - 1);
+    const centered = (parts: ReadonlyArray<readonly [string, StyleInput]>) => {
+      const fitted = parts.map(
+        ([part, style], index) =>
+          [index === 1 ? truncate(part, Math.max(4, columns - 30)) : part, style] as const,
+      );
+      let at =
+        x + Math.max(0, Math.floor((columns - widthOf(fitted.map(([part]) => part).join(""))) / 2));
+      for (const [part, style] of fitted) {
+        text(frame, at, y, part, style);
+        at += widthOf(part);
+      }
+    };
+    centered(
+      resolved.project
+        ? [
+            ["What should we build in ", {}],
+            [resolved.project.title, { bold: true }],
+            ["?", {}],
+          ]
+        : [["Choose a project to start: leader o", {}]],
+    );
+    y += 2;
+    pane(frame, { ...rect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
     drawComposer(
       frame,
-      input,
+      { x, y, columns, rows: inputRows },
       DRAFT_KEY,
-      "First message of the new thread",
+      "Ask anything, or describe the change",
       (message) => void sendDraft(message, false),
     );
+    y += inputRows;
     drawStatus(
       frame,
-      status,
+      { x, y, columns, rows: 1 },
       resolved.model,
       draft.environmentId,
       draft.projectId,
       resolved.runtimeMode,
       draft.interactionMode,
     );
+    y += 2;
+    const where = [workspaceLabel(draft, resolved), draft.group ? `in ${draft.group.name}` : null]
+      .filter(Boolean)
+      .join(" · ");
+    text(frame, x + 1, y, truncate(where, columns - 2), frame.theme.muted);
+    y += 1;
+    drawHints(frame, x + 1, y, columns - 2, [
+      ["leader o", "settings"],
+      ["leader m", "model"],
+      ["leader r", "run mode"],
+      ["leader enter", "send, then another"],
+    ]);
   }
 
   /** A new thread that hasn't started: why, and what you can do about it. */
@@ -3423,15 +3419,7 @@ export function mountApp<A extends AppHandle>(
     order = built.order;
     drainOutbox();
     watchAttention();
-    // A cached list can be out of order: opening its first thread would flash the wrong one.
-    const settled = atoms
-      .get(connectionSummaryAtom)
-      .environments.every(
-        (environment) =>
-          environment.shell === "live" ||
-          (environment.phase !== "connected" && environment.phase !== "connecting"),
-      );
-    if (ui.open === null && settled && order[0]) show(order[0]);
+    if (ui.open === null) ui.open = { kind: "draft" };
     if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
 
     shell(frame, { id: "shell", keysFirst }, () => {

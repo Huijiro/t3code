@@ -24,7 +24,7 @@ Threads you start while the server is away are kept and sent once it is back. A 
 
 ## New threads
 
-**Leader c** opens a new thread draft in the project you started `t3 tui` from. Type the first message and press **Enter**, or **Leader Enter** to send it and open another draft with the same settings.
+The terminal app opens on its home screen, a message box for a new thread in the project you started `t3 tui` from. **Leader c** brings it back from any thread. Type the first message and press **Enter**, or **Leader Enter** to send it and open another with the same settings.
 
 **Leader o** sets where the thread runs: its project, this checkout or a new worktree, the worktree's base branch, and whether the worktree starts from the remote's latest commit. The model, permission mode, and plan mode are there too.
 
