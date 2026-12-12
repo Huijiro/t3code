@@ -17,8 +17,9 @@ Threads you start while the server is away are kept and sent once it is back. A 
 - **Tab** moves between the sidebar, the transcript, and the message box. **Esc** steps back out.
 - **Ctrl+H/J/K/L** move to the pane on the left, below, above, or on the right from anywhere, the message box included. In Tiles they carry on into the next tile. Ctrl+H and Ctrl+J need a terminal that tells them apart from Backspace and Enter: kitty, Ghostty, foot, WezTerm, or tmux with `extended-keys` on.
 - In the sidebar and transcript, `j`/`k` move, `Enter` opens or expands, and `i` goes to the message box.
+- In the sidebar, `s` settles a thread, `a` archives it (**Leader u** brings it back), and `o` opens its menu.
 - In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, and **Ctrl+D**/**Ctrl+U** scroll half a page.
-- **Leader .** (or a right-click on a thread in the sidebar, or **Thread actions…** in the palette) opens the thread's menu: rename, regenerate the title, pin, settle, snooze, mark unread, group, copy its ID, branch, or path, archive, and delete. In the sidebar it acts on every thread marked with `x`.
+- **Leader .** (or `o` or a right-click on a thread in the sidebar, or **Thread actions…** in the palette) opens the thread's menu: rename, regenerate the title, pin, settle, snooze, mark unread, group, copy its ID, branch, or path, archive, and delete. In the sidebar it acts on every thread marked with `x`.
 - **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**. Moving it onto a group adds it to the group; moving it past the group's first or last thread takes it out.
 
 ## Layouts
@@ -43,7 +44,7 @@ The terminal app reads the server's `keybindings.json` (see [Keybindings](./keyb
 { "key": "ctrl+n", "command": "chat.new", "when": "tui" }
 ```
 
-Transcript and tile keys can be rebound too: their commands start with `tui.entry.`, `tui.transcript.`, and `tui.tile.` (for example `tui.entry.next`), and `when` can use `transcriptFocus`, `sidebarFocus`, `tiles`, and `vim`.
+Transcript and tile keys can be rebound too: their commands start with `tui.entry.`, `tui.transcript.`, `tui.tile.`, and `tui.thread.` (for example `tui.entry.next`), and `when` can use `transcriptFocus`, `sidebarFocus`, `tiles`, and `vim`.
 
 **Edit keybindings** in the palette opens the file in `$VISUAL` or `$EDITOR` when the server runs on this machine; saved changes apply right away.
 

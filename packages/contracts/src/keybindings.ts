@@ -173,6 +173,7 @@ const TUI_KEYBINDING_COMMANDS = [
   "tui.tile.close",
   "tui.thread.moveUp",
   "tui.thread.moveDown",
+  "tui.thread.archive",
 ] as const;
 
 export const KeybindingCommand = Schema.Union([

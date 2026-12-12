@@ -765,11 +765,7 @@ export function mountApp<A extends AppHandle>(
           case "copy-path":
             return copy(path ?? "");
           case "archive":
-            return void forEachTarget(
-              "Archived",
-              (target) => command(threadEnvironment.archive, target, {}),
-              (target) => command(threadEnvironment.unarchive, target, {}),
-            );
+            return void archive();
           case "delete":
             return confirmDelete(chosen);
         }
@@ -966,14 +962,14 @@ export function mountApp<A extends AppHandle>(
     if (!current || !moved.some((thread) => keyOf(thread) === keyOf(current))) return;
     const movedKeys = new Set(moved.map(keyOf));
     const at = order.findIndex((thread) => keyOf(thread) === keyOf(current));
-    const next = order
-      .slice(at + 1)
-      .find(
-        (thread) =>
-          !movedKeys.has(keyOf(thread)) &&
-          thread.settledOverride !== "settled" &&
-          thread.snoozedUntil === null,
-      );
+    const stays = (thread: EnvironmentThreadShell) =>
+      !movedKeys.has(keyOf(thread)) &&
+      thread.settledOverride !== "settled" &&
+      thread.snoozedUntil === null;
+    // From the sidebar, a fresh draft would pull focus into its composer mid-triage.
+    const next =
+      order.slice(at + 1).find(stays) ??
+      (isFocused("sidebar") ? order.slice(0, at).findLast(stays) : undefined);
     if (next) show(next);
     else beginDraft();
   }
@@ -1025,6 +1021,14 @@ export function mountApp<A extends AppHandle>(
       "Settled",
       (thread) => command(threadEnvironment.settle, thread, {}),
       (thread) => command(threadEnvironment.unsettle, thread, { reason: "user" }),
+      true,
+    );
+
+  const archive = () =>
+    forEachTarget(
+      "Archived",
+      (thread) => command(threadEnvironment.archive, thread, {}),
+      (thread) => command(threadEnvironment.unarchive, thread, {}),
       true,
     );
 
@@ -1461,6 +1465,7 @@ export function mountApp<A extends AppHandle>(
     ...Object.fromEntries(
       ENTRY_COMMANDS.map((command) => [command, () => entryCommand(command)] as const),
     ),
+    "tui.thread.archive": () => void archive(),
     "tui.thread.moveUp": () => void moveThread(-1),
     "tui.thread.moveDown": () => void moveThread(1),
     "tui.tile.left": () => moveTile(-1, 0),
@@ -2964,6 +2969,9 @@ export function mountApp<A extends AppHandle>(
                 ["j/k", "move"],
                 ["enter", "open"],
                 ["x", "mark"],
+                ["s", "settle"],
+                ["a", "archive"],
+                ["o", "options"],
                 ["space", "leader"],
                 ["i", "compose"],
                 ["ctrl+p", "palette"],

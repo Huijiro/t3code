@@ -66,6 +66,9 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   entry("pageup", "tui.transcript.pageUp"),
   { key: "alt+up", command: "tui.thread.moveUp", when: "tui && sidebarFocus" },
   { key: "alt+down", command: "tui.thread.moveDown", when: "tui && sidebarFocus" },
+  { key: "s", command: "thread.settle", when: "tui && sidebarFocus" },
+  { key: "a", command: "tui.thread.archive", when: "tui && sidebarFocus" },
+  { key: "o", command: "tui.threadMenu", when: "tui && sidebarFocus" },
   ...tile("left", "h", "tui.tile.left"),
   ...tile("right", "l", "tui.tile.right"),
   ...tile("up", "k", "tui.tile.up"),
@@ -100,6 +103,7 @@ const HINT_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.sendAndNewThread": "send + new",
   "tui.settings": "settings",
   "tui.threadMenu": "thread…",
+  "tui.thread.archive": "archive",
   "commandPalette.toggle": "palette",
   "thread.stop": "interrupt",
 };
