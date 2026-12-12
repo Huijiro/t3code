@@ -80,7 +80,7 @@ import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
 import { activeOrderKeyAt, activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
-import { readSettings, writeSettings } from "./settings.ts";
+import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
   connectionSummaryAtom,
@@ -178,6 +178,12 @@ export function startApp(options: AppOptions): Promise<number> {
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
 
+const LAYOUT_LABELS = {
+  default: "Sidebar and thread",
+  focus: "Focus: tabs, alt+1–9",
+  tiles: "Tiles: four threads, alt+arrows",
+} as const;
+
 interface TranscriptView {
   readonly rows: number;
   /** Every line, with the "Loading older…" row when there is one. */
@@ -226,6 +232,10 @@ export function mountApp<A extends AppHandle>(
     loadingOlder: new Set<string>(),
     markersBefore: null as Map<string, Marker | null> | null,
     pager: null as Pager | null,
+    /** Tiles layout: the open thread fills the screen until Alt+z again. */
+    zoomed: false,
+    /** Threads closed out of the tabs and tiles; the palette brings them back. */
+    closedTiles: new Set<string>(),
     /** Each running thread's settings as its run started, to mark what changes for the next turn. */
     runSettings: new Map<string, string[]>(),
     /** A subagent of the open thread, shown read-only beside it. */
@@ -1126,6 +1136,17 @@ export function mountApp<A extends AppHandle>(
       { value: "group", label: "Group…", group: "Actions", run: groupMenu },
       { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
       { value: "settings", label: "Settings…", group: "Actions", run: settingsPicker },
+      { value: "layout", label: "Layout…", group: "Actions", run: layoutPicker },
+      ...(ui.closedTiles.size > 0
+        ? [
+            {
+              value: "reopen",
+              label: "Reopen closed tiles",
+              group: "Actions",
+              run: () => ui.closedTiles.clear(),
+            },
+          ]
+        : []),
       { value: "keys", label: "Edit keybindings", group: "Actions", run: editKeybindings },
       { value: "quit", label: "Quit", group: "Actions", run: () => app!.exit(0) },
     ];
@@ -1141,12 +1162,29 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
+  function layoutPicker() {
+    ui.picker = openPicker(
+      "Layout",
+      (["default", "focus", "tiles"] as const).map((layout) => ({
+        value: layout,
+        label: LAYOUT_LABELS[layout],
+      })),
+      (value) => {
+        settings = { ...settings, layout: value as TuiSettings["layout"] };
+        ui.zoomed = false;
+        writeSettings(settings);
+      },
+      settings.layout,
+    );
+  }
+
   /** The TUI's own settings, changed in place; picking one toggles or cycles it. */
   function settingsPicker() {
     const on = (value: boolean) => (value ? "on" : "off");
     ui.picker = openPicker(
       "Settings",
       [
+        { value: "layout", label: "Layout", detail: LAYOUT_LABELS[settings.layout] },
         {
           value: "icons",
           label: "Icons",
@@ -1160,6 +1198,12 @@ export function mountApp<A extends AppHandle>(
         },
       ],
       (value) => {
+        if (value === "layout") {
+          const layouts = ["default", "focus", "tiles"] as const;
+          const next = layouts[(layouts.indexOf(settings.layout) + 1) % layouts.length]!;
+          settings = { ...settings, layout: next };
+          ui.zoomed = false;
+        }
         if (value === "icons")
           settings = { ...settings, icons: settings.icons === "nerd" ? "plain" : "nerd" };
         if (value === "mouse") settings = { ...settings, mouse: !settings.mouse };
@@ -1297,6 +1341,7 @@ export function mountApp<A extends AppHandle>(
       });
       return true;
     }
+    if (layoutKeys(key)) return true;
     if (applyKeyOutcome(keymap().press(key, keyContext()), 1, key)) return true;
     if (isFocused(OTHER_ID)) {
       if (matchesShortcut(key, "escape")) {
@@ -1715,6 +1760,176 @@ export function mountApp<A extends AppHandle>(
     ui.feedCursor.set(feedKey, entry);
   }
 
+  /** The open thread, draft or queued thread, with its subagent beside it when one is open. */
+  function drawMain(frame: Frame, mainRect: Rect, ready: boolean) {
+    const thread = openThread();
+    const queued = ui.open?.kind === "queued" ? queuedItem(ui.open.threadId) : null;
+    if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
+    else if (queued) drawQueued(frame, mainRect, queued);
+    else if (thread) {
+      const side = sideThread();
+      if (!side) drawThread(frame, mainRect, thread);
+      else if (mainRect.columns < 100) {
+        // Too narrow for both: the subagent covers its parent until q closes it.
+        drawThread(frame, mainRect, thread);
+        paint(frame, mainRect, {});
+        drawSubagent(frame, mainRect, side);
+      } else {
+        const sideColumns = Math.max(40, Math.floor(mainRect.columns * 0.4));
+        const [left, rule, right] = cut(mainRect, "columns", [-1, 2, sideColumns]);
+        drawThread(frame, left, thread);
+        for (let y = rule.y; y < rule.y + rule.rows; y++)
+          text(frame, rule.x + 1, y, "│", frame.theme.muted);
+        drawSubagent(frame, { ...right, x: right.x + 1, columns: right.columns - 1 }, side);
+      }
+    } else if (ui.open?.kind === "thread") {
+      pending = [];
+      text(frame, mainRect.x, mainRect.y, "Starting the thread…", frame.theme.muted);
+      pane(frame, { ...mainRect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
+      drawComposer(
+        frame,
+        { ...mainRect, y: mainRect.y + mainRect.rows - 1, rows: 1 },
+        "pending",
+        "Waiting for the thread…",
+        () => {},
+      );
+    } else {
+      pending = [];
+      text(
+        frame,
+        mainRect.x,
+        mainRect.y,
+        ready ? "Loading threads…" : "Connecting…",
+        frame.theme.muted,
+      );
+    }
+  }
+
+  /** The threads that get a tab or a tile: Pinned, Active and Working, in sidebar order. */
+  function tabThreads(): EnvironmentThreadShell[] {
+    const listed = sidebarRows.flatMap((row) =>
+      row.kind === "thread" &&
+      row.depth === 0 &&
+      (row.section === "pinned" || row.section === "active" || row.section === "working") &&
+      !ui.closedTiles.has(row.key)
+        ? [row.shell]
+        : [],
+    );
+    const open = openThread();
+    return open && !listed.includes(open) ? [...listed, open] : listed;
+  }
+
+  /** Focus layout: one row of tabs, the open one raised; Alt+1–9 picks one. */
+  function drawTabs(frame: Frame, rect: Rect) {
+    const tabs = tabThreads();
+    const open = openThread();
+    const now = new Date().toISOString();
+    const labels = tabs.map((thread, index) => {
+      const glyph = markerGlyph(settings.icons, threadMarker(thread, now).marker);
+      return ` ${index < 9 ? `${index + 1} ` : ""}${glyph ? `${glyph} ` : ""}${truncate(thread.title, 24)} `;
+    });
+    // Starts late enough that the open tab shows.
+    const at = Math.max(0, open ? tabs.indexOf(open) : 0);
+    let first = 0;
+    const widthFrom = (from: number, to: number) =>
+      labels.slice(from, to + 1).reduce((sum, label) => sum + widthOf(label) + 1, 0);
+    while (first < at && widthFrom(first, at) > rect.columns - 4) first++;
+    let x = rect.x + 1;
+    if (first > 0) x = text(frame, x, rect.y, "‹ ", frame.theme.muted);
+    for (let index = first; index < tabs.length; index++) {
+      const label = labels[index]!;
+      if (x + widthOf(label) > rect.x + rect.columns - 2) {
+        text(frame, rect.x + rect.columns - 2, rect.y, "›", frame.theme.muted);
+        break;
+      }
+      const current = tabs[index] === open;
+      x = text(frame, x, rect.y, label, current ? frame.theme.selection : frame.theme.muted);
+      x += 1;
+    }
+  }
+
+  /** Tiles layout: up to four threads; the open one is live, the rest show their transcripts. */
+  function drawTiles(frame: Frame, rect: Rect, ready: boolean) {
+    const tiles = tileThreads();
+    if (tiles.length === 0) {
+      drawMain(frame, rect, ready);
+      return;
+    }
+    const open = openThread();
+    const rects = tileRects(rect, tiles.length);
+    tiles.forEach((thread, index) => {
+      const current = thread === open;
+      const inner = drawPanel(frame, rects[index]!, {
+        style: current ? frame.theme.focusBorder : frame.theme.muted,
+        title: ` ${index + 1} ${truncate(thread.title, Math.max(4, rects[index]!.columns - 10))} `,
+        titleStyle: current ? frame.theme.heading : frame.theme.muted,
+      });
+      if (current) drawThread(frame, inner, thread, false);
+      else drawTranscript(frame, inner, thread, `tile:${index}`, -1);
+    });
+  }
+
+  /** The first four tabs, with the open thread in place of the last when it's further down. */
+  function tileThreads(): EnvironmentThreadShell[] {
+    const tabs = tabThreads();
+    const tiles = tabs.slice(0, 4);
+    const open = openThread();
+    if (open && !tiles.includes(open)) tiles[Math.min(3, tiles.length)] = open;
+    return tiles;
+  }
+
+  function tileRects(rect: Rect, count: number): Rect[] {
+    const [top, bottom] = cut(rect, "rows", [Math.ceil(rect.rows / 2), -1]);
+    const halves = (row: Rect) => cut(row, "columns", [Math.ceil(row.columns / 2), -1]);
+    if (count === 1) return [rect];
+    if (count === 2) return [...halves(rect)];
+    if (count === 3) return [...halves(top), bottom];
+    return [...halves(top), ...halves(bottom)];
+  }
+
+  /** Alt+1–9 picks a tab or tile; in Tiles, Alt+arrows or Alt+h/j/k/l move, Alt+z zooms, Alt+x closes. */
+  function layoutKeys(key: Key): boolean {
+    if (settings.layout === "default" || !key.alt || key.ctrl) return false;
+    const tiles = settings.layout === "tiles" && !ui.zoomed;
+    const list = tiles ? tileThreads() : tabThreads();
+    const digit = key.name === "char" ? Number.parseInt(key.text, 10) : Number.NaN;
+    if (digit >= 1 && digit <= 9) {
+      const thread = list[digit - 1];
+      if (thread) show(thread);
+      return true;
+    }
+    if (settings.layout !== "tiles") return false;
+    if (key.base === "z") {
+      ui.zoomed = !ui.zoomed;
+      return true;
+    }
+    const open = openThread();
+    if (key.base === "x" && open) {
+      ui.closedTiles.add(keyOf(open));
+      const next = tabThreads()[0];
+      if (next) show(next);
+      notice("Tile closed · the palette's Reopen closed tiles brings it back.");
+      return true;
+    }
+    if (!tiles || !open) return false;
+    const at = list.indexOf(open);
+    const moves: Record<string, number> = {
+      left: -1,
+      h: -1,
+      right: 1,
+      l: 1,
+      up: -2,
+      k: -2,
+      down: 2,
+      j: 2,
+    };
+    const by = moves[key.base];
+    if (by === undefined) return false;
+    const target = list[at + by];
+    if (target) show(target);
+    return true;
+  }
+
   function loadOlder(thread: EnvironmentThreadShell) {
     const key = keyOf(thread);
     if (ui.loadingOlder.has(key)) return;
@@ -1876,7 +2091,8 @@ export function mountApp<A extends AppHandle>(
     });
   }
 
-  function drawThread(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+  /** `titled` false leaves the title to a tile's border. */
+  function drawThread(frame: Frame, rect: Rect, thread: EnvironmentThreadShell, titled = true) {
     const columns = rect.columns;
     const subagents = threads.filter(
       (candidate) =>
@@ -1890,8 +2106,8 @@ export function mountApp<A extends AppHandle>(
     const key = keyOf(thread);
     const inputRows = composerRows(key, columns - 6);
     const [title, rule, transcript, card, input, status] = cut(rect, "rows", [
-      1,
-      1,
+      titled ? 1 : 0,
+      titled ? 1 : 0,
       -1,
       cardRows,
       inputRows,
@@ -1900,17 +2116,19 @@ export function mountApp<A extends AppHandle>(
     const projectTitle = project(thread.environmentId, thread.projectId)?.title ?? "";
     const { marker } = threadMarker(thread, new Date().toISOString());
     visitWhenConnected(thread, marker, connectedEnvironments.has(thread.environmentId));
-    text(frame, title.x + 1, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
-    drawSpread(
-      frame,
-      { ...title, x: title.x + 3, columns: title.columns - 4 },
-      title.y,
-      thread.title,
-      { bold: true },
-      [projectTitle, thread.branch].filter(Boolean).join(" · "),
-      frame.theme.muted,
-    );
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    if (titled) {
+      text(frame, title.x + 1, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
+      drawSpread(
+        frame,
+        { ...title, x: title.x + 3, columns: title.columns - 4 },
+        title.y,
+        thread.title,
+        { bold: true },
+        [projectTitle, thread.branch].filter(Boolean).join(" · "),
+        frame.theme.muted,
+      );
+      text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
+    }
     drawTranscript(frame, transcript, thread);
     if (current) {
       pane(
@@ -2340,51 +2558,20 @@ export function mountApp<A extends AppHandle>(
     shell(frame, { id: "shell", keysFirst }, () => {
       const [header, body, footer] = cut(frame.rect, "rows", [1, -1, 1]);
       drawHeader(frame, header, summary.environments);
-      const sidebarColumns = Math.min(38, Math.max(24, Math.floor(body.columns / 4)));
-      const [side, gap, main] = cut(body, "columns", [sidebarColumns, 1, -1]);
-      drawSidebar(frame, { ...side, y: side.y + 1, rows: side.rows - 1 });
-      for (let y = gap.y; y < gap.y + gap.rows; y++) text(frame, gap.x, y, "│", frame.theme.muted);
-      const mainRect = { ...main, x: main.x + 1, columns: main.columns - 2 };
-      const thread = openThread();
-      const queued = ui.open?.kind === "queued" ? queuedItem(ui.open.threadId) : null;
-      if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
-      else if (queued) drawQueued(frame, mainRect, queued);
-      else if (thread) {
-        const side = sideThread();
-        if (!side) drawThread(frame, mainRect, thread);
-        else if (mainRect.columns < 100) {
-          // Too narrow for both: the subagent covers its parent until q closes it.
-          drawThread(frame, mainRect, thread);
-          paint(frame, mainRect, {});
-          drawSubagent(frame, mainRect, side);
-        } else {
-          const sideColumns = Math.max(40, Math.floor(mainRect.columns * 0.4));
-          const [left, rule, right] = cut(mainRect, "columns", [-1, 2, sideColumns]);
-          drawThread(frame, left, thread);
-          for (let y = rule.y; y < rule.y + rule.rows; y++)
-            text(frame, rule.x + 1, y, "│", frame.theme.muted);
-          drawSubagent(frame, { ...right, x: right.x + 1, columns: right.columns - 1 }, side);
-        }
-      } else if (ui.open?.kind === "thread") {
-        pending = [];
-        text(frame, mainRect.x, mainRect.y, "Starting the thread…", frame.theme.muted);
-        pane(frame, { ...mainRect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
-        drawComposer(
-          frame,
-          { ...mainRect, y: mainRect.y + mainRect.rows - 1, rows: 1 },
-          "pending",
-          "Waiting for the thread…",
-          () => {},
-        );
+      const layout = body.columns < 100 && settings.layout === "tiles" ? "focus" : settings.layout;
+      if (layout === "default") {
+        const sidebarColumns = Math.min(38, Math.max(24, Math.floor(body.columns / 4)));
+        const [side, gap, main] = cut(body, "columns", [sidebarColumns, 1, -1]);
+        drawSidebar(frame, { ...side, y: side.y + 1, rows: side.rows - 1 });
+        for (let y = gap.y; y < gap.y + gap.rows; y++)
+          text(frame, gap.x, y, "│", frame.theme.muted);
+        drawMain(frame, { ...main, x: main.x + 1, columns: main.columns - 2 }, summary.ready);
+      } else if (layout === "focus" || ui.zoomed) {
+        const [tabs, main] = cut(body, "rows", [1, -1]);
+        drawTabs(frame, tabs);
+        drawMain(frame, { ...main, x: main.x + 1, columns: main.columns - 2 }, summary.ready);
       } else {
-        pending = [];
-        text(
-          frame,
-          mainRect.x,
-          mainRect.y,
-          summary.ready ? "Loading threads…" : "Connecting…",
-          frame.theme.muted,
-        );
+        drawTiles(frame, body, summary.ready);
       }
       drawFooter(frame, footer);
       // Over the layout rather than instead of it: the transcript keeps the focus underneath.

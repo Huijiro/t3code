@@ -6,9 +6,16 @@ export interface TuiSettings {
   readonly mouse: boolean;
   /** Desktop notifications while the terminal is in the background. */
   readonly notifications: boolean;
+  /** Default: sidebar and thread. Focus: tabs. Tiles: up to four threads at once. */
+  readonly layout: "default" | "focus" | "tiles";
 }
 
-const DEFAULTS: TuiSettings = { icons: "nerd", mouse: true, notifications: true };
+const DEFAULTS: TuiSettings = {
+  icons: "nerd",
+  mouse: true,
+  notifications: true,
+  layout: "default",
+};
 
 /** The TUI's own settings, in the state folder; anything unreadable falls back to the defaults. */
 const file = stateFile("settings.json");
@@ -20,6 +27,7 @@ export function readSettings(): TuiSettings {
       icons: raw.icons === "plain" ? "plain" : DEFAULTS.icons,
       mouse: raw.mouse === false ? false : DEFAULTS.mouse,
       notifications: raw.notifications === false ? false : DEFAULTS.notifications,
+      layout: raw.layout === "focus" || raw.layout === "tiles" ? raw.layout : DEFAULTS.layout,
     };
   } catch {
     return DEFAULTS;
