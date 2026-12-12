@@ -92,6 +92,12 @@ export function pickerKeys(picker: Picker, key: Key, close: () => void): boolean
   } else if (matchesShortcut(key, "backspace")) {
     picker.filter = picker.filter.slice(0, -1);
     picker.index = 0;
+  } else if (matchesShortcut(key, "ctrl+u")) {
+    picker.filter = "";
+    picker.index = 0;
+  } else if (matchesShortcut(key, "ctrl+w") || matchesShortcut(key, "ctrl+backspace")) {
+    picker.filter = picker.filter.replace(/\S*\s*$/, "");
+    picker.index = 0;
   } else if (key.name === "char" && !key.ctrl && !key.alt) {
     picker.filter += key.text;
     picker.index = 0;

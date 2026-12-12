@@ -87,6 +87,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-order";
 import { openInEditor } from "./editor.ts";
 import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
+import { shortPaths } from "./links.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
@@ -681,6 +682,141 @@ export function mountApp<A extends AppHandle>(
     return thread ? [thread] : [];
   }
 
+  /**
+   * What web's right-click menu offers for a thread, as far as a terminal can: pin, settle and
+   * the rest act on every target, the rest on the first.
+   */
+  function threadMenu() {
+    const chosen = targets();
+    const thread = chosen[0];
+    if (!thread) {
+      notice("No thread here.");
+      return;
+    }
+    const many = chosen.length > 1;
+    const one = (detail?: string) =>
+      many ? { unavailable: "Acts on one thread" } : detail ? { detail } : {};
+    const section = sidebarRows.find((row) => row.kind === "thread" && row.shell === thread) as
+      | Extract<SidebarRow, { kind: "thread" }>
+      | undefined;
+    const path =
+      thread.worktreePath ?? project(thread.environmentId, thread.projectId)?.workspaceRoot;
+    const items: PickerItem[] = [
+      { value: "rename", label: "Rename…", ...one() },
+      {
+        value: "regenerate",
+        label: thread.titleRegeneration != null ? "Regenerating title…" : "Regenerate title",
+        ...(thread.titleRegeneration != null ? { unavailable: "Already under way" } : one()),
+      },
+      { value: "pin", label: thread.pinnedAt != null ? "Unpin" : "Pin" },
+      section?.section === "settled"
+        ? { value: "wake", label: "Un-settle" }
+        : { value: "settle", label: "Settle" },
+      section?.section === "snoozed"
+        ? { value: "wake", label: "Wake" }
+        : { value: "snooze", label: "Snooze…" },
+      { value: "unread", label: "Mark unread" },
+      ...(groupsEnabled(thread.environmentId)
+        ? [{ value: "group", label: thread.group ? "Move to group…" : "Add to group…" }]
+        : []),
+      { value: "copy-id", label: "Copy thread ID", group: "Copy", ...one(thread.id) },
+      ...(thread.branch
+        ? [{ value: "copy-branch", label: "Copy branch", group: "Copy", ...one(thread.branch) }]
+        : []),
+      ...(path
+        ? [{ value: "copy-path", label: "Copy path", group: "Copy", ...one(shortPaths(path)) }]
+        : []),
+      { value: "archive", label: "Archive", group: "Remove" },
+      { value: "delete", label: "Delete…", group: "Remove" },
+    ];
+    const copy = (text: string) => {
+      app!.frame.copy(text);
+      notice(`Copied ${text}`);
+    };
+    ui.picker = openPicker(
+      many ? `${chosen.length} threads` : truncate(thread.title, 50),
+      items,
+      (value) => {
+        switch (value) {
+          case "rename":
+            return renamePicker(thread);
+          case "regenerate":
+            return void regenerateTitle(thread);
+          case "pin":
+            return void pin();
+          case "settle":
+            return void settle();
+          case "wake":
+            return void wake();
+          case "snooze":
+            return snooze();
+          case "unread":
+            return void forEachTarget("Marked unread", (target) =>
+              command(threadEnvironment.markUnread, target, {}),
+            );
+          case "group":
+            return groupMenu();
+          case "copy-id":
+            return copy(thread.id);
+          case "copy-branch":
+            return copy(thread.branch ?? "");
+          case "copy-path":
+            return copy(path ?? "");
+          case "archive":
+            return void forEachTarget(
+              "Archived",
+              (target) => command(threadEnvironment.archive, target, {}),
+              (target) => command(threadEnvironment.unarchive, target, {}),
+            );
+          case "delete":
+            return confirmDelete(chosen);
+        }
+      },
+    );
+  }
+
+  function renamePicker(thread: EnvironmentThreadShell) {
+    ui.picker = openPicker("Rename · type the new title", [], () => {}, undefined, {
+      filter: thread.title,
+      create: {
+        label: (text) => `Rename to "${text}"`,
+        run: (text) => {
+          if (!text || text === thread.title) return;
+          void command(threadEnvironment.updateMetadata, thread, { title: text }).then((result) => {
+            if (result._tag !== "Success") notice("Renaming the thread failed.");
+          });
+        },
+      },
+    });
+  }
+
+  async function regenerateTitle(thread: EnvironmentThreadShell) {
+    notice("Regenerating the title…");
+    const result = await command(threadEnvironment.regenerateTitle, thread, {});
+    notice(result._tag === "Success" ? "Title regenerated." : "Regenerating the title failed.");
+  }
+
+  function confirmDelete(chosen: ReadonlyArray<EnvironmentThreadShell>) {
+    const subject =
+      chosen.length === 1 ? `"${truncate(chosen[0]!.title, 40)}"` : `${chosen.length} threads`;
+    ui.picker = openPicker(
+      `Delete ${subject}? Its history is cleared for good.`,
+      [
+        { value: "keep", label: "Keep" },
+        { value: "delete", label: "Delete" },
+      ],
+      async (value) => {
+        if (value !== "delete") return;
+        const results = await Promise.all(
+          chosen.map((thread) => command(threadEnvironment.delete, thread, {})),
+        );
+        const failed = results.filter((result) => result._tag !== "Success").length;
+        ui.marked.clear();
+        notice(failed > 0 ? `${failed} of ${chosen.length} could not be deleted.` : "Deleted.");
+      },
+    );
+  }
+
   function groupsEnabled(environmentId: EnvironmentId | null) {
     return config(environmentId)?.settings.threadGroupsEnabled === true;
   }
@@ -1174,6 +1310,7 @@ export function mountApp<A extends AppHandle>(
       { value: "wake", label: "Wake or un-settle", group: "Actions", run: () => void wake() },
       { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
       { value: "group", label: "Group…", group: "Actions", run: groupMenu },
+      { value: "thread", label: "Thread actions…", group: "Actions", run: threadMenu },
       { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
       { value: "settings", label: "Settings…", group: "Actions", run: settingsPicker },
       { value: "layout", label: "Layout…", group: "Actions", run: layoutPicker },
@@ -1310,6 +1447,11 @@ export function mountApp<A extends AppHandle>(
     "thread.undo": () => void undo(),
     "tui.draftSettings": projectPicker,
     "tui.settings": settingsPicker,
+    "tui.threadMenu": threadMenu,
+    "thread.regenerateTitle": () => {
+      const thread = targets()[0];
+      if (thread) void regenerateTitle(thread);
+    },
     ...Object.fromEntries(
       ENTRY_COMMANDS.map((command) => [command, () => entryCommand(command)] as const),
     ),
@@ -1698,15 +1840,40 @@ export function mountApp<A extends AppHandle>(
     return "Entry";
   }
 
+  /** The first sidebar row shown: the highlighted one stays near the middle. */
+  function sidebarTop(rows: number) {
+    const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
+    return Math.max(0, Math.min(at - Math.floor(rows / 2), sidebarRows.length - rows));
+  }
+
+  /** A left click opens a row, as Enter does; a right click opens a thread's menu. */
+  function sidebarMouse(key: Key, rect: Rect): boolean {
+    const mouse = key.mouse;
+    if (mouse?.action !== "press" || (mouse.button !== "left" && mouse.button !== "right"))
+      return false;
+    const row = sidebarRows[sidebarTop(rect.rows) + mouse.y - rect.y];
+    if (!row) return false;
+    ui.sidebarKey = row.key;
+    ui.marked.clear();
+    app!.focus("sidebar");
+    if (row.kind === "thread") {
+      show(row.shell);
+      if (mouse.button === "right") threadMenu();
+    } else if (row.kind === "queued") ui.open = { kind: "queued", threadId: row.item.threadId };
+    else if (mouse.button === "left") {
+      if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
+      else ui.collapsed.add(row.key);
+    }
+    redraw();
+    return true;
+  }
+
   function drawSidebar(frame: Frame, rect: Rect) {
-    pane(frame, rect, { id: "sidebar", tabIndex: 1, keys: sidebarKeys }, (focused) => {
+    const mouse = (key: Key) => sidebarMouse(key, rect);
+    pane(frame, rect, { id: "sidebar", tabIndex: 1, keys: sidebarKeys, mouse }, (focused) => {
       const muted = frame.theme.muted;
       const raised = surface(frame);
-      const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
-      const top = Math.max(
-        0,
-        Math.min(at - Math.floor(rect.rows / 2), sidebarRows.length - rect.rows),
-      );
+      const top = sidebarTop(rect.rows);
       const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
       const sideKey = ui.side ? threadKey(ui.side) : null;
       const now = Date.now();

@@ -28,6 +28,8 @@ export function shell(frame: Frame, props: ShellProps, draw: () => void) {
 interface PaneProps extends RootProps {
   readonly keys?: (key: Key) => boolean;
   readonly wheel?: (key: Key) => boolean;
+  /** Clicks and other mouse reports, with the cell they happened at. */
+  readonly mouse?: (key: Key) => boolean;
 }
 
 /** A focusable region the app draws itself: the sidebar, the transcript, the request card. */
@@ -41,6 +43,7 @@ const PaneParts = definePrimitive({
       focusable: true,
       keys: (key, part) => (part.props as PaneProps).keys?.(key) === true,
       wheel: (key, part) => (part.props as PaneProps).wheel?.(key) === true,
+      mouse: (key, part) => (part.props as PaneProps).mouse?.(key) === true,
     }),
   }),
 });

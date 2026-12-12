@@ -148,6 +148,7 @@ const TUI_KEYBINDING_COMMANDS = [
   "tui.nextNeedsYou",
   "tui.draftSettings",
   "tui.settings",
+  "tui.threadMenu",
   "tui.entry.next",
   "tui.entry.previous",
   "tui.entry.first",

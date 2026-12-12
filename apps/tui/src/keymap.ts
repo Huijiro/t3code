@@ -46,6 +46,7 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: ["leader", "u"], command: "thread.undo", when: "tui" },
   { key: ["leader", "o"], command: "tui.draftSettings", when: "tui" },
   { key: ["leader", "enter"], command: "composer.sendAndNewThread", when: "tui" },
+  { key: ["leader", "."], command: "tui.threadMenu", when: "tui" },
   // The transcript's entry cursor.
   ...(["j", "down"] as const).map((key) => entry(key, "tui.entry.next")),
   ...(["k", "up"] as const).map((key) => entry(key, "tui.entry.previous")),
@@ -94,6 +95,7 @@ const HINT_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "tui.draftSettings": "draft",
   "composer.sendAndNewThread": "send + new",
   "tui.settings": "settings",
+  "tui.threadMenu": "thread…",
   "commandPalette.toggle": "palette",
   "thread.stop": "interrupt",
 };
