@@ -70,9 +70,21 @@ const thread: EnvironmentThreadShell = {
   source: {} as EnvironmentThreadShell["source"],
 };
 
-/** The app on one thread whose command approval is waiting, with no server behind it. */
-function mountWithApproval() {
-  const ref = { environmentId, threadId };
+const approval = {
+  approvals: [
+    {
+      requestId: RuntimeRequestId.make("request-1"),
+      requestKind: "command",
+      createdAt: AT,
+      detail: "rm -rf dist",
+      responseCapability: "live",
+    },
+  ],
+  userInputs: [],
+} as const;
+
+/** The app on `shells`, with no server behind it; the first has a command approval waiting. */
+function mount(shells: ReadonlyArray<EnvironmentThreadShell> = [thread], columns = 100) {
   const registry = AtomRegistry.make({
     initialValues: [
       [
@@ -82,30 +94,24 @@ function mountWithApproval() {
           environments: [{ environmentId, label: "test", phase: "connected", shell: null }],
         },
       ],
-      [threadShells.visibleThreadShellsAtom, [thread]],
+      [threadShells.visibleThreadShellsAtom, shells],
       [threadShells.delegatedUnderParentAtom, new Set()],
       [serverEnvironment.configValueAtom(environmentId), null],
-      [feedAtom(ref), { status: "ready", entries: [], running: false, hasOlder: false }],
-      [
-        threadDetails.pendingRequestsAtom(ref),
-        {
-          approvals: [
-            {
-              requestId: RuntimeRequestId.make("request-1"),
-              requestKind: "command",
-              createdAt: AT,
-              detail: "rm -rf dist",
-              responseCapability: "live",
-            },
+      ...shells.flatMap((shell, index) => {
+        const ref = { environmentId, threadId: shell.id };
+        return [
+          [feedAtom(ref), { status: "ready", entries: [], running: false, hasOlder: false }],
+          [
+            threadDetails.pendingRequestsAtom(ref),
+            index === 0 ? approval : { approvals: [], userInputs: [] },
           ],
-          userInputs: [],
-        },
-      ],
+        ] as const;
+      }),
     ],
   });
   let test: ReturnType<typeof createTestApp> | null = null;
   const { dispose } = mountApp({}, registry, (options) => {
-    test = createTestApp({ ...options, columns: 100, rows: 30 });
+    test = createTestApp({ ...options, columns, rows: 30 });
     return { ...test, redraw: test.settle, exit: () => {} };
   });
   return { app: test!, [Symbol.dispose]: dispose };
@@ -113,7 +119,7 @@ function mountWithApproval() {
 
 describe("key routing", () => {
   it("typing in the composer never answers a request", () => {
-    using mounted = mountWithApproval();
+    using mounted = mount();
     const { app } = mounted;
     app.settle();
     expect(app.focused()).toMatch(/^composer/);
@@ -129,7 +135,7 @@ describe("key routing", () => {
   });
 
   it("the key after the leader goes to the leader, not the composer", () => {
-    using mounted = mountWithApproval();
+    using mounted = mount();
     const { app } = mounted;
     app.settle();
 
@@ -139,5 +145,38 @@ describe("key routing", () => {
 
     expect(app.focused()).toMatch(/^request/);
     expect(app.find("❯ a")).toBeNull();
+  });
+});
+
+describe("subagents", () => {
+  const childId = ThreadId.make("thread-2");
+  const child: EnvironmentThreadShell = {
+    ...thread,
+    id: childId,
+    title: "Audit the lockfile",
+    hasPendingApprovals: false,
+    hasPendingUserInput: true,
+    lineage: { parentThreadId: threadId, relationshipToParent: "subagent", rootThreadId: threadId },
+  };
+
+  it("a subagent opens read-only beside its parent, and q closes it", () => {
+    using mounted = mount([thread, child], 160);
+    const { app } = mounted;
+    app.settle();
+    app.focus("sidebar");
+    app.press("j");
+    app.settle();
+
+    expect(app.find("↳ Audit the lockfile")).not.toBeNull();
+    expect(app.find("rm -rf dist")).not.toBeNull();
+
+    app.press("enter");
+    app.settle();
+    expect(app.focused()).toMatch(/^subagent/);
+
+    app.press("q");
+    app.settle();
+    expect(app.find("↳ Audit the lockfile")).toBeNull();
+    expect(app.focused()).toMatch(/^transcript/);
   });
 });

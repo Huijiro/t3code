@@ -164,6 +164,8 @@ export function startApp(options: AppOptions): Promise<number> {
 }
 
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
+const SIDE_ID = "subagent";
+
 export function mountApp<A extends AppHandle>(
   options: AppOptions,
   registry: AtomRegistry.AtomRegistry,
@@ -199,6 +201,8 @@ export function mountApp<A extends AppHandle>(
     loadingOlder: new Set<string>(),
     markersBefore: null as Map<string, Marker | null> | null,
     pager: null as Pager | null,
+    /** A subagent of the open thread, shown read-only beside it. */
+    side: null as ThreadRef | null,
     composerFocused: false,
     noticeAt: 0,
   };
@@ -267,8 +271,31 @@ export function mountApp<A extends AppHandle>(
     });
   }
 
+  const parentOf = (thread: EnvironmentThreadShell) => {
+    const parentId = thread.lineage.parentThreadId;
+    if (parentId == null || thread.lineage.relationshipToParent !== "subagent") return null;
+    return (
+      threads.find((t) => t.environmentId === thread.environmentId && t.id === parentId) ?? null
+    );
+  };
+
+  const sideThread = (): EnvironmentThreadShell | null => {
+    const side = ui.side;
+    if (side === null) return null;
+    return threads.find((thread) => keyOf(thread) === threadKey(side)) ?? null;
+  };
+
+  /** Opens a thread; a subagent opens beside its parent, which takes the main pane. */
   function show(thread: EnvironmentThreadShell) {
-    ui.open = { kind: "thread", ref: refOf(thread) };
+    const parent = parentOf(thread);
+    if (parent) {
+      ui.open = { kind: "thread", ref: refOf(parent) };
+      ui.side = refOf(thread);
+    } else {
+      ui.open = { kind: "thread", ref: refOf(thread) };
+      const side = sideThread();
+      if (side && parentOf(side) !== thread) ui.side = null;
+    }
     ui.sidebarKey = keyOf(thread);
     ui.visited.delete(keyOf(thread));
     redraw();
@@ -1202,7 +1229,7 @@ export function mountApp<A extends AppHandle>(
     else if (matchesShortcut(key, "enter") || matchesShortcut(key, "right") || ch === "l") {
       const row = sidebarRows[at];
       if (!row) return false;
-      if (row.kind === "thread") app!.focus("composer");
+      if (row.kind === "thread") app!.focus(parentOf(row.shell) ? SIDE_ID : "composer");
       else if (row.kind === "queued") app!.focus("transcript");
       else if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
       else ui.collapsed.add(row.key);
@@ -1221,9 +1248,13 @@ export function mountApp<A extends AppHandle>(
     return true;
   }
 
-  function transcriptKeys(key: Key, entryCount: number, pageEntries: number): boolean {
-    const thread = openThread();
-    if (!thread) return false;
+  function transcriptKeys(
+    key: Key,
+    thread: EnvironmentThreadShell,
+    entryCount: number,
+    pageEntries: number,
+  ): boolean {
+    const isSide = ui.side !== null && keyOf(thread) === threadKey(ui.side);
     const feedKey = keyOf(thread);
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
     const cursor = ui.feedCursor.get(feedKey) ?? entryCount - 1;
@@ -1256,9 +1287,17 @@ export function mountApp<A extends AppHandle>(
         app!.frame.copy(copied);
         notice("Copied.");
       }
+    } else if (isSide) {
+      if (ch === "q") {
+        ui.side = null;
+        app!.focus("transcript");
+      } else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape")) {
+        app!.focus("transcript");
+      } else return false;
     } else if (ch === "i" || matchesShortcut(key, "escape") || matchesShortcut(key, "tab")) {
       app!.focus("composer");
-    } else if (ch === "h" || matchesShortcut(key, "left")) app!.focus("sidebar");
+    } else if (ch === "l" && sideThread()) app!.focus(SIDE_ID);
+    else if (ch === "h" || matchesShortcut(key, "left")) app!.focus("sidebar");
     else return false;
     redraw();
     return true;
@@ -1283,13 +1322,14 @@ export function mountApp<A extends AppHandle>(
         Math.min(at - Math.floor(rect.rows / 2), sidebarRows.length - rect.rows),
       );
       const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
+      const sideKey = ui.side ? threadKey(ui.side) : null;
       const now = Date.now();
       sidebarRows.slice(top, top + rect.rows).forEach((row, index) => {
         const y = rect.y + index;
         const line = { ...rect, y, rows: 1 };
         const inner = { ...line, x: line.x + 2, columns: line.columns - 3 };
         const cursor = focused && row.key === ui.sidebarKey;
-        const isOpen = row.kind === "thread" && row.key === openKey;
+        const isOpen = row.kind === "thread" && (row.key === openKey || row.key === sideKey);
         if (cursor) paint(frame, line, frame.theme.selection);
         else if (isOpen && raised) paint(frame, line, raised);
         const on = cursor ? frame.theme.selection : isOpen && raised ? raised : {};
@@ -1374,7 +1414,13 @@ export function mountApp<A extends AppHandle>(
     });
   }
 
-  function drawTranscript(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+  function drawTranscript(
+    frame: Frame,
+    rect: Rect,
+    thread: EnvironmentThreadShell,
+    id = "transcript",
+    tabIndex = 2,
+  ) {
     const ref = refOf(thread);
     const feedKey = keyOf(thread);
     const feed = atoms.get(feedAtom(ref));
@@ -1389,9 +1435,9 @@ export function mountApp<A extends AppHandle>(
       frame,
       rect,
       {
-        id: "transcript",
-        tabIndex: 2,
-        keys: (key) => transcriptKeys(key, count, pageEntries),
+        id,
+        tabIndex,
+        keys: (key) => transcriptKeys(key, thread, count, pageEntries),
         wheel: (key) => {
           const cursor = ui.feedCursor.get(feedKey) ?? count - 1;
           const up = key.mouse?.action === "scroll-up";
@@ -1443,6 +1489,31 @@ export function mountApp<A extends AppHandle>(
         drawLines(frame, { ...rect, x: rect.x + 2, columns }, lines, offset);
       },
     );
+  }
+
+  /** A subagent read-only: its title and status over its transcript, with no composer. */
+  function drawSubagent(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
+    const { marker } = threadMarker(thread, new Date().toISOString());
+    const glyph = markerGlyph(settings.icons, marker);
+    drawSpread(
+      frame,
+      rect,
+      rect.y,
+      truncate(`↳ ${thread.title}`, Math.max(1, rect.columns - 12)),
+      frame.theme.heading,
+      glyph,
+      marker === "needs" ? frame.theme.warning : frame.theme.muted,
+    );
+    text(frame, rect.x, rect.y + 1, "─".repeat(rect.columns), frame.theme.muted);
+    const focused = isFocused(SIDE_ID);
+    text(
+      frame,
+      rect.x,
+      rect.y + rect.rows - 1,
+      truncate(focused ? "read-only · q closes · h back" : "subagent · read-only", rect.columns),
+      frame.theme.muted,
+    );
+    drawTranscript(frame, { ...rect, y: rect.y + 2, rows: rect.rows - 3 }, thread, SIDE_ID, 3);
   }
 
   function loadOlder(thread: EnvironmentThreadShell) {
@@ -1958,21 +2029,30 @@ export function mountApp<A extends AppHandle>(
                 ["h", "sidebar"],
                 ["ctrl+p", "palette"],
               ]
-            : isFocused("transcript")
+            : isFocused(SIDE_ID)
               ? [
                   ["j/k", "entries"],
                   ["enter", "expand"],
                   ["o", "open"],
                   ["y", "copy"],
-                  ["ctrl+d/u", "page"],
-                  ["h", "sidebar"],
-                  ["space", "leader"],
-                  ["i", "compose"],
+                  ["h", "parent"],
+                  ["q", "close"],
                 ]
-              : [
-                  ["space", "leader"],
-                  ["ctrl+p", "palette"],
-                ];
+              : isFocused("transcript")
+                ? [
+                    ["j/k", "entries"],
+                    ["enter", "expand"],
+                    ["o", "open"],
+                    ["y", "copy"],
+                    ["ctrl+d/u", "page"],
+                    ["h", "sidebar"],
+                    ["space", "leader"],
+                    ["i", "compose"],
+                  ]
+                : [
+                    ["space", "leader"],
+                    ["ctrl+p", "palette"],
+                  ];
     drawHints(frame, x, rect.y, columns, hints);
   }
 
@@ -2015,8 +2095,23 @@ export function mountApp<A extends AppHandle>(
       const queued = ui.open?.kind === "queued" ? queuedItem(ui.open.threadId) : null;
       if (ui.open?.kind === "draft") drawDraft(frame, mainRect);
       else if (queued) drawQueued(frame, mainRect, queued);
-      else if (thread) drawThread(frame, mainRect, thread);
-      else if (ui.open?.kind === "thread") {
+      else if (thread) {
+        const side = sideThread();
+        if (!side) drawThread(frame, mainRect, thread);
+        else if (mainRect.columns < 100) {
+          // Too narrow for both: the subagent covers its parent until q closes it.
+          drawThread(frame, mainRect, thread);
+          paint(frame, mainRect, {});
+          drawSubagent(frame, mainRect, side);
+        } else {
+          const sideColumns = Math.max(40, Math.floor(mainRect.columns * 0.4));
+          const [left, rule, right] = cut(mainRect, "columns", [-1, 2, sideColumns]);
+          drawThread(frame, left, thread);
+          for (let y = rule.y; y < rule.y + rule.rows; y++)
+            text(frame, rule.x + 1, y, "│", frame.theme.muted);
+          drawSubagent(frame, { ...right, x: right.x + 1, columns: right.columns - 1 }, side);
+        }
+      } else if (ui.open?.kind === "thread") {
         pending = [];
         text(frame, mainRect.x, mainRect.y, "Starting the thread…", frame.theme.muted);
         pane(frame, { ...mainRect, rows: 0 }, { id: "transcript", tabIndex: -1 }, () => {});
