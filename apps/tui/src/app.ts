@@ -56,6 +56,7 @@ import {
 import { createAtomView } from "./atomBridge.ts";
 import {
   createFeedRenderer,
+  codeBlocks,
   entryCopyText,
   entryPagerLines,
   entryPages,
@@ -1531,6 +1532,30 @@ export function mountApp<A extends AppHandle>(
       ui.pager = openPager(pagerTitle(entry), entryCopyText(entry), (frame, columns) =>
         entryPagerLines(frame, entry, columns),
       );
+    } else if (ch === "c") {
+      const entry = entries[cursor];
+      const blocks = entry ? codeBlocks(entry) : [];
+      const copy = (code: string) => {
+        app!.frame.copy(code);
+        notice("Copied the code block.");
+      };
+      if (blocks.length === 0) notice("No code blocks in this entry.");
+      else if (blocks.length === 1) copy(blocks[0]!.code);
+      else
+        ui.picker = openPicker(
+          "Copy a code block",
+          blocks.map((block, index) => {
+            const lines = block.code.split("\n");
+            return {
+              value: String(index),
+              label: lines.find((line) => line.trim())?.trim() ?? "(empty)",
+              detail: [block.language, `${lines.length} line${lines.length === 1 ? "" : "s"}`]
+                .filter(Boolean)
+                .join(" · "),
+            };
+          }),
+          (value) => copy(blocks[Number(value)]!.code),
+        );
     } else if (ch === "y") {
       const entry = entries[cursor];
       const copied = entry ? entryCopyText(entry) : "";
@@ -2567,6 +2592,7 @@ export function mountApp<A extends AppHandle>(
                       ["enter", "expand"],
                       ["o", "open"],
                       ["y", "copy"],
+                      ["c", "code"],
                       ["ctrl+d/u", "page"],
                       ["h", "sidebar"],
                       ["space", "leader"],

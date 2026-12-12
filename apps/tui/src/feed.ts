@@ -32,6 +32,23 @@ export function entryCopyText(entry: ThreadFeedEntry): string {
   }
 }
 
+/** A message's fenced code blocks, for `c` to copy one. */
+export function codeBlocks(entry: ThreadFeedEntry): Array<{ language: string; code: string }> {
+  if (entry.type !== "message") return [];
+  const blocks: Array<{ language: string; code: string }> = [];
+  let open: { fence: string; language: string; lines: string[] } | null = null;
+  for (const line of entry.message.text.split("\n")) {
+    const fence = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
+    if (open) {
+      if (fence && fence[1]!.startsWith(open.fence) && !fence[2]) {
+        blocks.push({ language: open.language, code: open.lines.join("\n") });
+        open = null;
+      } else open.lines.push(line);
+    } else if (fence) open = { fence: fence[1]!, language: fence[2] ?? "", lines: [] };
+  }
+  return blocks;
+}
+
 /** Whether `o` has more of the entry to show than the transcript does. */
 export const entryPages = (entry: ThreadFeedEntry) =>
   entry.type === "message" || entry.type === "activity-group";
