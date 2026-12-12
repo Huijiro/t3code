@@ -91,6 +91,17 @@ export const entryPages = (entry: ThreadFeedEntry) =>
   entry.type === "message" || entry.type === "activity-group";
 
 /** An entry whole, for the pager: messages as Markdown, every step with all of its detail. */
+/** One file's part of a unified diff, or null when the diff doesn't touch it. */
+export function fileSection(diff: string, path: string): string | null {
+  const sections = diff.split(/^(?=diff --git )/m);
+  return (
+    sections.find((section) => {
+      const header = section.slice(0, section.indexOf("\n") >>> 0);
+      return header.endsWith(` b/${path}`) || header.includes(` a/${path} `);
+    }) ?? null
+  );
+}
+
 /** A unified diff, coloured: additions, removals, hunk headers, and the rest dimmed. */
 export function diffLines(frame: Frame, diff: string, columns: number): Line[] {
   const lines: Line[] = [];

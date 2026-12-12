@@ -32,7 +32,15 @@ The terminal app opens on its home screen, a message box for a new thread in the
 
 ## Changes
 
-**Leader d** opens the open thread's uncommitted changes beside it: the branch, how far it is ahead of or behind its upstream, its pull request, and each changed file with its added and removed lines. `j`/`k` pick a file and **Enter** opens its diff full screen. **q** closes the panel; it otherwise stays open as you move between threads. It shows the folder the thread runs in, its worktree or the project folder, and needs a window at least about 130 columns wide. In Tiles it zooms the thread to make room.
+**Leader d** opens the open thread's changes beside it, with the branch, how far it is ahead of or behind its upstream, and its pull request. `<` and `>` switch between three views:
+
+- **Uncommitted**: each file changed in the thread's folder and not yet committed.
+- **Branch**: everything on the branch since it left its base, the pull request's base branch or the repository's default.
+- **Turns**: what each turn changed, newest first. **Enter** on a turn lists its files; **All turns** shows the whole thread's changes at once.
+
+`j`/`k` pick a row and **Enter** opens its diff full screen. **q** closes the panel; it otherwise stays open as you move between threads. It shows the folder the thread runs in, its worktree or the project folder, and needs a window at least about 130 columns wide. In Tiles it zooms the thread to make room.
+
+**r** on a turn goes back to before it, after asking whether to put the files back too or only the conversation. Every turn after it is removed as well, and there is no undo. If the message box is empty, the turn's message comes back to it so you can edit and send it again.
 
 When a subagent is open too, the two share the pane as tabs: **[** and **]** switch between them.
 

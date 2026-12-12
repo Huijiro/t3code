@@ -2,6 +2,7 @@ import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentCatalogAtoms } from "@t3tools/client-runtime/state/connections";
 import { createGitEnvironmentAtoms } from "@t3tools/client-runtime/state/git";
+import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { createPullRequestEnvironmentAtoms } from "@t3tools/client-runtime/state/pull-requests";
 import { createReviewEnvironmentAtoms } from "@t3tools/client-runtime/state/review";
 import { createVcsEnvironmentAtoms } from "@t3tools/client-runtime/state/vcs";
@@ -43,6 +44,8 @@ export const vcsEnvironment = createVcsEnvironmentAtoms(connectionAtomRuntime);
 /** Checks out a pull request's worktree for a thread started from it. */
 export const gitEnvironment = createGitEnvironmentAtoms(connectionAtomRuntime);
 export const pullRequestEnvironment = createPullRequestEnvironmentAtoms(connectionAtomRuntime);
+/** A turn's diff, from its checkpoints. */
+export const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(connectionAtomRuntime);
 /** A changed file's diff, for the changes panel. */
 export const reviewEnvironment = createReviewEnvironmentAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);

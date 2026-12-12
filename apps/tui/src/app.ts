@@ -22,6 +22,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -38,6 +39,7 @@ import {
   type RuntimeMode,
   type ThreadGroup,
   ThreadId,
+  type VcsStatusResult,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
@@ -67,6 +69,7 @@ import {
   codeBlocks,
   diffLines,
   entryCopyText,
+  fileSection,
   entryPagerLines,
   entryPages,
   entryToggles,
@@ -104,9 +107,11 @@ import {
   feedAtom,
   type FeedView,
   gitEnvironment,
+  orchestrationEnvironment,
   pullRequestEnvironment,
   reviewEnvironment,
   serverEnvironment,
+  threadDetails,
   threadEnvironment,
   threadKey,
   type ThreadRef,
@@ -313,6 +318,9 @@ export function mountApp<A extends AppHandle>(
     /** Which tab the right pane shows when a subagent is open too. */
     rightTab: "changes" as "changes" | "subagent",
     changesCursor: 0,
+    changesView: "uncommitted" as "uncommitted" | "branch" | "turns",
+    /** The turn whose files the Turns view lists. */
+    expandedTurn: null as number | null,
     /** Tiles zoomed to make room for the panel, so closing it un-zooms them. */
     changesZoomed: false,
     /** Focus the panel once it's drawn. */
@@ -2684,41 +2692,281 @@ export function mountApp<A extends AppHandle>(
     };
   }
 
-  function openFileDiff(thread: EnvironmentThreadShell, cwd: string, path: string) {
-    notice(`Reading ${tail(path, 40)}…`);
-    whenLoaded(
-      reviewEnvironment.diffPreview({
+  /** Reads a diff, then opens it full screen; `pick` takes the part to show. */
+  function openDiff<A, E>(
+    title: string,
+    atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+    pick: (value: A) => string | null | undefined,
+  ) {
+    notice(`Reading ${tail(title, 40)}…`);
+    whenLoaded(atom, (value) => {
+      const diff = value === null ? null : pick(value);
+      if (!diff) return notice(value === null ? "Couldn't read the diff." : "No changes here.");
+      ui.notice = "";
+      ui.pager = openPager(title, diff, (frame, columns) => diffLines(frame, diff, columns));
+    });
+  }
+
+  type ChangeRow =
+    | {
+        readonly kind: "file";
+        readonly path: string;
+        readonly additions: number;
+        readonly deletions: number;
+        readonly indent: boolean;
+        readonly open: () => void;
+      }
+    | {
+        readonly kind: "turn";
+        readonly label: string;
+        readonly detail: string;
+        readonly open: () => void;
+        readonly turn: ThreadCheckpointSummary | null;
+      };
+
+  const CHANGE_VIEWS = [
+    ["uncommitted", "Uncommitted"],
+    ["branch", "Branch"],
+    ["turns", "Turns"],
+  ] as const;
+
+  /** What the panel lists for the view it shows, and the line under its tabs. */
+  function changeRows(
+    thread: EnvironmentThreadShell,
+    folder: { readonly cwd: string } | null,
+    status: VcsStatusResult | null,
+  ): {
+    readonly rows: ReadonlyArray<ChangeRow>;
+    readonly summary: string;
+    readonly empty: string;
+    readonly base?: string;
+  } {
+    const environmentId = thread.environmentId;
+    if (ui.changesView === "turns") {
+      const turns = [...atoms.get(threadDetails.checkpointSummariesAtom(refOf(thread)))].reverse();
+      const latest = turns[0]?.checkpointTurnCount ?? 0;
+      const turnDiff = (from: number, to: number) =>
+        orchestrationEnvironment.turnDiff({
+          environmentId,
+          input: { threadId: thread.id, fromTurnCount: from, toTurnCount: to },
+        });
+      const rows: ChangeRow[] = [];
+      if (turns.length > 1) {
+        rows.push({
+          kind: "turn",
+          label: "All turns",
+          detail: "",
+          turn: null,
+          open: () =>
+            openDiff(
+              `${thread.title} · all turns`,
+              orchestrationEnvironment.fullThreadDiff({
+                environmentId,
+                input: { threadId: thread.id, toTurnCount: latest },
+              }),
+              (result) => result.diff,
+            ),
+        });
+      }
+      for (const turn of turns) {
+        const count = turn.checkpointTurnCount;
+        const files = turn.filesTotal?.count ?? turn.files.length;
+        const added =
+          turn.filesTotal?.additions ?? turn.files.reduce((sum, f) => sum + f.additions, 0);
+        const removed =
+          turn.filesTotal?.deletions ?? turn.files.reduce((sum, f) => sum + f.deletions, 0);
+        const expanded = ui.expandedTurn === count;
+        rows.push({
+          kind: "turn",
+          label: `${expanded ? "▾" : "▸"} Turn ${count}`,
+          detail:
+            files === 0
+              ? "no files"
+              : `${files} file${files === 1 ? "" : "s"}  +${added} −${removed}`,
+          turn,
+          open: () => (ui.expandedTurn = expanded ? null : count),
+        });
+        if (!expanded) continue;
+        for (const file of turn.files) {
+          rows.push({
+            kind: "file",
+            path: file.path,
+            additions: file.additions,
+            deletions: file.deletions,
+            indent: true,
+            open: () =>
+              openDiff(`Turn ${count} · ${file.path}`, turnDiff(count - 1, count), (result) =>
+                fileSection(result.diff, file.path),
+              ),
+          });
+        }
+      }
+      return {
+        rows,
+        summary: turns.length === 0 ? "" : `${turns.length} turn${turns.length === 1 ? "" : "s"}`,
+        empty: "No turns have changed files yet.",
+      };
+    }
+    if (folder === null || status === null || !status.isRepo) {
+      return { rows: [], summary: "", empty: "" };
+    }
+    if (ui.changesView === "branch") {
+      const baseRef = status.pr?.baseRef;
+      const input = {
+        cwd: folder.cwd,
+        sourceKind: "branch-range" as const,
+        ...(baseRef ? { baseRef } : {}),
+      };
+      const result = atoms.get(reviewEnvironment.diffPreview({ environmentId, input }));
+      const source = AsyncResult.getOrElse(result, () => null)?.sources.find(
+        (candidate) => candidate.kind === "branch-range",
+      );
+      const files = source?.files ?? [];
+      return {
+        rows: files.map((file) => ({
+          kind: "file" as const,
+          path: file.path,
+          additions: file.additions,
+          deletions: file.deletions,
+          indent: false,
+          open: () =>
+            openDiff(
+              file.path,
+              reviewEnvironment.diffPreview({
+                environmentId,
+                input: {
+                  ...input,
+                  ...(source?.baseRef ? { baseRef: source.baseRef } : {}),
+                  ...(source?.mergeBase ? { mergeBase: source.mergeBase } : {}),
+                  file: {
+                    path: file.path,
+                    previousPath: file.previousPath,
+                    sourceKind: "branch-range",
+                  },
+                },
+              }),
+              (preview) =>
+                preview.sources.find((candidate) => candidate.kind === "branch-range")?.diff,
+            ),
+        })),
+        summary: source ? `${files.length} file${files.length === 1 ? "" : "s"}` : "",
+        ...(source?.baseRef ? { base: source.baseRef } : {}),
+        empty:
+          result._tag === "Failure"
+            ? "Couldn't compare with the base branch."
+            : source
+              ? "Nothing on this branch beyond its base."
+              : "Reading…",
+      };
+    }
+    const files = status.workingTree.files;
+    return {
+      rows: files.map((file) => ({
+        kind: "file" as const,
+        path: file.path,
+        additions: file.insertions,
+        deletions: file.deletions,
+        indent: false,
+        open: () =>
+          openDiff(
+            file.path,
+            reviewEnvironment.diffPreview({
+              environmentId,
+              input: {
+                cwd: folder.cwd,
+                sourceKind: "working-tree",
+                file: { path: file.path, previousPath: null, sourceKind: "working-tree" },
+              },
+            }),
+            (preview) =>
+              preview.sources.find((candidate) => candidate.kind === "working-tree")?.diff,
+          ),
+      })),
+      summary: `${files.length} file${files.length === 1 ? "" : "s"}  +${status.workingTree.insertions} −${status.workingTree.deletions}`,
+      empty: status.workingTree.filesOmitted
+        ? "Too many files to list."
+        : "No uncommitted changes.",
+    };
+  }
+
+  /** Goes back to before a turn, after asking: with its files, or the conversation only. */
+  function confirmRevert(thread: EnvironmentThreadShell, turn: ThreadCheckpointSummary) {
+    const count = turn.checkpointTurnCount;
+    if (registry.get(feedAtom(refOf(thread))).running) {
+      const stop = keymap().label("thread.stop", keyContext());
+      notice(stop ? `Stop the running turn first: ${stop}.` : "Stop the running turn first.");
+      return;
+    }
+    const latest = registry.get(threadDetails.checkpointSummariesAtom(refOf(thread))).at(-1);
+    const last = latest?.checkpointTurnCount ?? count;
+    const removed =
+      last > count ? `Turns ${count}–${last} are removed.` : `Turn ${count} is removed.`;
+    const revert = async (restoreFiles: boolean) => {
+      const result = await runAtomCommand(registry, threadEnvironment.revertCheckpoint, {
         environmentId: thread.environmentId,
-        input: {
-          cwd,
-          sourceKind: "working-tree",
-          file: { path, previousPath: null, sourceKind: "working-tree" },
+        input: { threadId: thread.id, turnCount: count - 1, restoreFiles },
+      });
+      if (result._tag !== "Success") {
+        notice("Couldn't revert: that turn's checkpoint isn't available.");
+        return;
+      }
+      ui.expandedTurn = null;
+      // As on web: the reverted turn's message comes back to the message box to edit.
+      const prompt = shownEntries(registry.get(feedAtom(refOf(thread)))).find(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message.role === "user" &&
+          entry.message.runId === turn.runId,
+      );
+      const draftKey = keyOf(thread);
+      if (prompt?.type === "message" && !(ui.composer.get(draftKey) ?? "").trim()) {
+        ui.composer.set(draftKey, prompt.message.text);
+        notice(`Reverted to before turn ${count}. Its message is back in the box.`);
+      } else notice(`Reverted to before turn ${count}.`);
+      redraw();
+    };
+    const filesSaved = turn.status === "ready";
+    ui.picker = openPicker(
+      `Revert to before turn ${count}? ${removed}`,
+      [
+        {
+          value: "files",
+          label: "Revert the conversation and files",
+          ...(filesSaved ? {} : { unavailable: "Files weren't saved for this turn" }),
         },
-      }),
-      (result) => {
-        const diff = result?.sources.find((source) => source.kind === "working-tree")?.diff;
-        if (!diff) return notice(result ? "No diff for this file." : "Couldn't read the diff.");
-        ui.notice = "";
-        ui.pager = openPager(path, diff, (frame, columns) => diffLines(frame, diff, columns));
+        { value: "conversation", label: "Revert the conversation only" },
+        { value: "cancel", label: "Cancel" },
+      ],
+      (value) => {
+        if (value === "files") void revert(true);
+        else if (value === "conversation") void revert(false);
       },
+      "cancel",
     );
   }
 
-  /** The thread's uncommitted changes: branch, upstream, PR, and each changed file. */
+  /** The thread's changes: uncommitted, on its branch, or turn by turn. */
   function drawChanges(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
     const { folder, status, state } = changesStatus(thread);
-    const files = status?.workingTree.files ?? [];
-    ui.changesCursor = Math.max(0, Math.min(ui.changesCursor, files.length - 1));
+    const repo = status?.isRepo ? status : null;
+    const { rows, summary, empty, base } = changeRows(thread, folder, repo);
+    ui.changesCursor = Math.max(0, Math.min(ui.changesCursor, rows.length - 1));
+    const switchView = (step: 1 | -1) => {
+      const at = CHANGE_VIEWS.findIndex(([view]) => view === ui.changesView);
+      ui.changesView = CHANGE_VIEWS[(at + step + CHANGE_VIEWS.length) % CHANGE_VIEWS.length]![0];
+      ui.changesCursor = 0;
+    };
     const keys = (key: Key) => {
       const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
-      const file = files[ui.changesCursor];
+      const row = rows[ui.changesCursor];
       if (ch === "j" || matchesShortcut(key, "down")) ui.changesCursor++;
       else if (ch === "k" || matchesShortcut(key, "up")) ui.changesCursor--;
       else if (ch === "g") ui.changesCursor = 0;
-      else if (ch === "G") ui.changesCursor = files.length - 1;
-      else if (matchesShortcut(key, "enter") || ch === "o") {
-        if (file && folder) openFileDiff(thread, folder.cwd, file.path);
-      } else if (ch === "q") closeChanges();
+      else if (ch === "G") ui.changesCursor = rows.length - 1;
+      else if (ch === ">" || ch === "<") switchView(ch === ">" ? 1 : -1);
+      else if (matchesShortcut(key, "enter") || ch === "o") row?.open();
+      else if (ch === "r" && row?.kind === "turn" && row.turn) confirmRevert(thread, row.turn);
+      else if (ch === "q") closeChanges();
       else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape"))
         focus("transcript");
       else if (ch === "i") focus("composer");
@@ -2729,16 +2977,30 @@ export function mountApp<A extends AppHandle>(
       redraw();
       return true;
     };
-    const listTop = rect.y + 3;
+    const listTop = rect.y + 4;
     const listRows = Math.max(0, rect.rows - 4);
     const top = Math.max(0, ui.changesCursor - listRows + 1);
     const mouse = (key: Key) => {
       if (key.mouse?.action !== "press" || key.mouse.button !== "left") return false;
+      if (key.mouse.y === rect.y) {
+        let x = rect.x;
+        for (const [view, label] of CHANGE_VIEWS) {
+          if (key.mouse.x >= x && key.mouse.x < x + widthOf(label) + 2) {
+            ui.changesView = view;
+            ui.changesCursor = 0;
+            redraw();
+            return true;
+          }
+          x += widthOf(label) + 3;
+        }
+        return false;
+      }
       const index = top + key.mouse.y - listTop;
-      const file = files[index];
-      if (!file || !folder) return false;
+      const row = rows[index];
+      if (!row) return false;
       ui.changesCursor = index;
-      openFileDiff(thread, folder.cwd, file.path);
+      row.open();
+      redraw();
       return true;
     };
     pane(frame, rect, { id: CHANGES_ID, tabIndex: 3, keys, mouse }, (focused) => {
@@ -2746,8 +3008,19 @@ export function mountApp<A extends AppHandle>(
         ui.focusChanges = false;
         focus(CHANGES_ID);
       }
-      const repo = status?.isRepo ? status : null;
-      const branch = repo ? (repo.refName ?? "detached") : "";
+      let x = rect.x;
+      for (const [view, label] of CHANGE_VIEWS) {
+        const on = view === ui.changesView;
+        text(
+          frame,
+          x,
+          rect.y,
+          ` ${label} `,
+          on ? { ...frame.theme.primary, bold: true } : frame.theme.muted,
+        );
+        x += widthOf(label) + 3;
+      }
+      const branch = repo ? `${repo.refName ?? "detached"}${base ? ` vs ${base}` : ""}` : "";
       const remote = repo
         ? [
             repo.aheadCount > 0 ? `↑${repo.aheadCount}` : null,
@@ -2760,68 +3033,60 @@ export function mountApp<A extends AppHandle>(
       drawSpread(
         frame,
         rect,
-        rect.y,
-        branch || "Changes",
+        rect.y + 1,
+        branch || folder?.label || "",
         frame.theme.heading,
         remote,
         frame.theme.muted,
       );
-      const totals = repo
-        ? `${files.length} file${files.length === 1 ? "" : "s"}  +${repo.workingTree.insertions} −${repo.workingTree.deletions}`
-        : "";
       drawSpread(
         frame,
         rect,
-        rect.y + 1,
-        folder?.label ?? "",
+        rect.y + 2,
+        branch ? (folder?.label ?? "") : "",
         frame.theme.muted,
-        totals,
+        summary,
         frame.theme.muted,
       );
-      text(frame, rect.x, rect.y + 2, "─".repeat(rect.columns), frame.theme.muted);
+      text(frame, rect.x, rect.y + 3, "─".repeat(rect.columns), frame.theme.muted);
       const message =
-        folder === null
-          ? "This thread has no folder."
-          : state === "failed"
-            ? "Couldn't read the status."
-            : status === null
-              ? "Reading…"
-              : !status.isRepo
-                ? "Not a Git repository."
-                : files.length === 0
-                  ? "No uncommitted changes."
-                  : null;
+        ui.changesView === "turns"
+          ? rows.length === 0
+            ? empty
+            : null
+          : folder === null
+            ? "This thread has no folder."
+            : state === "failed"
+              ? "Couldn't read the status."
+              : status === null
+                ? "Reading…"
+                : !status.isRepo
+                  ? "Not a Git repository."
+                  : rows.length === 0
+                    ? empty
+                    : null;
       if (message) text(frame, rect.x, listTop, message, frame.theme.muted);
-      files.slice(top, top + listRows).forEach((file, index) => {
+      rows.slice(top, top + listRows).forEach((row, index) => {
         const y = listTop + index;
-        const counts = `+${file.insertions} −${file.deletions}`;
         const selected = focused && top + index === ui.changesCursor;
-        if (selected)
-          paint(frame, { x: rect.x, y, columns: rect.columns, rows: 1 }, frame.theme.selection);
-        const pathColumns = Math.max(4, rect.columns - widthOf(counts) - 3);
+        const line = { x: rect.x, y, columns: rect.columns, rows: 1 };
+        if (selected) paint(frame, line, frame.theme.selection);
+        const base = selected ? frame.theme.selection : {};
+        const right = row.kind === "file" ? `+${row.additions} −${row.deletions}` : row.detail;
+        const left = row.kind === "file" ? `${row.indent ? "   " : ""}${row.path}` : row.label;
+        const room = Math.max(4, rect.columns - widthOf(right) - 3);
         text(
           frame,
           rect.x + 1,
           y,
-          tail(file.path, pathColumns),
-          selected ? frame.theme.selection : {},
+          row.kind === "file" ? tail(left, room) : truncate(left, room),
+          row.kind === "turn" ? { ...base, bold: true } : base,
         );
-        text(frame, rect.x + rect.columns - widthOf(counts), y, counts, frame.theme.muted);
+        text(frame, rect.x + rect.columns - widthOf(right), y, right, {
+          ...base,
+          ...frame.theme.muted,
+        });
       });
-      text(
-        frame,
-        rect.x,
-        rect.y + rect.rows - 1,
-        truncate(
-          focused
-            ? "enter diff · q close · h back"
-            : status?.workingTree.filesOmitted
-              ? "more files not listed"
-              : "",
-          rect.columns,
-        ),
-        frame.theme.muted,
-      );
     });
   }
 
@@ -3681,8 +3946,16 @@ export function mountApp<A extends AppHandle>(
                 ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
                 : isFocused(CHANGES_ID)
                   ? [
-                      ["j/k", "files"],
-                      ["enter", "diff"],
+                      ...((ui.changesView === "turns"
+                        ? [
+                            ["enter", "open"],
+                            ["r", "revert"],
+                          ]
+                        : [
+                            ["j/k", "files"],
+                            ["enter", "diff"],
+                          ]) as Hint[]),
+                      ["< >", "views"],
                       ["h", "thread"],
                       ["q", "close"],
                       ...(sideThread() ? ([["[ ]", "subagent"]] as Hint[]) : []),
