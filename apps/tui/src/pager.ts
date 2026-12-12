@@ -191,6 +191,7 @@ export function drawPager(frame: Frame, rect: Rect, pager: Pager) {
   }
   const hints: Array<readonly [string, string]> = [
     ["j/k", "scroll"],
+    ["ctrl+d/u", "half page"],
     ["space/b", "page"],
     ["g/G", "top/end"],
     ["/", "search"],
