@@ -288,8 +288,11 @@ export function createFeedRenderer() {
             spin: 0,
           };
         }
-        source = `r\u0000${entry.label}`;
-        layout = () => ({ lines: [stepRow(STEP_INDENT, "▸", muted, entry.label)], spin: -1 });
+        source = `r\u0000${entry.label}\u0000${entry.expanded}`;
+        layout = () => ({
+          lines: [stepRow(STEP_INDENT, entry.expanded ? "▾" : "▸", muted, entry.label)],
+          spin: -1,
+        });
         break;
       case "thinking":
         return {
@@ -342,6 +345,7 @@ export function createFeedRenderer() {
       const glyph = `${spinner(now)} `;
       let previous: Kind | null = null;
       let lastSpins = false;
+      let spinning = -1;
       for (const entry of entries) {
         const kind = kindOf(entry);
         if (gapBetween(previous, kind) > 0) lines.push([]);
@@ -355,15 +359,20 @@ export function createFeedRenderer() {
           now,
         );
         lastSpins = spin >= 0;
-        for (let index = 0; index < laid.length; index++) {
-          const line = laid[index]!;
-          lines.push(
-            index === spin ? [line[0]!, { text: glyph, style: turning }, ...line.slice(2)] : line,
-          );
-        }
+        if (spin >= 0) spinning = lines.length + spin;
+        lines.push(...laid);
         ends.push(lines.length);
       }
-      if (run !== null) {
+      // One spinner: the lowest live row, nearest where the work happens.
+      if (spinning >= 0) {
+        const line = lines[spinning]!;
+        lines[spinning] = [line[0]!, { text: glyph, style: turning }, ...line.slice(2)];
+      }
+      // The feed's own thinking or live fold row already says it works.
+      const saysWorking = entries.some(
+        (entry) => entry.type === "thinking" || (entry.type === "run-fold" && entry.workingSince),
+      );
+      if (run !== null && (run.waiting || !saysWorking)) {
         if (gapBetween(previous, "step") > 0) lines.push([]);
         const muted = frame.styles.style(frame.theme.muted);
         // Waiting on an answer is not work: no spinner, and nothing to redraw for.

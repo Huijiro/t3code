@@ -9,6 +9,7 @@ import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/serv
 import { createEnvironmentSessionAtoms } from "@t3tools/client-runtime/state/session";
 import { createEnvironmentShellAtoms } from "@t3tools/client-runtime/state/shell";
 import {
+  deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveThreadStructureRuntime,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -22,9 +23,10 @@ import {
 import {
   buildThreadFeed,
   createThreadFeedCache,
+  deriveThreadFeedPresentation,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -109,6 +111,14 @@ export interface FeedView {
   /** When the running run started working, for its elapsed time. */
   readonly workingSince: string | null;
   readonly hasOlder: boolean;
+  /**
+   * The entries as shown: earlier runs folded unless expanded, long tool groups cut to a
+   * "show more" row, and the thinking row. Absent, `entries` are shown as they are.
+   */
+  readonly present?: (
+    expandedRuns: ReadonlySet<RunId>,
+    expandedGroups: ReadonlySet<string>,
+  ) => ReadonlyArray<ThreadFeedEntry>;
 }
 
 const EMPTY_FEED: FeedView = {
@@ -132,21 +142,34 @@ const threadFeedAtom = Atom.family((key: string) => {
     }
     const projection = state.data.value;
     const running = projection.runs.some((run) => run.status === "running");
+    const latestRun = deriveThreadActivityRun(projection);
+    const runlessSince = deriveRunlessWorkStartedAt(projection);
+    const activeSince =
+      resolveThreadWorkingStartedAt({
+        latestRun,
+        runtime: deriveThreadStructureRuntime(projection),
+      }) ?? runlessSince;
+    const entries = buildThreadFeed(projection.visibleTurnItems, {
+      attempts: projection.attempts,
+      nodes: projection.nodes,
+      cache,
+    });
     return {
       status: state.status,
-      entries: buildThreadFeed(projection.visibleTurnItems, {
-        attempts: projection.attempts,
-        nodes: projection.nodes,
-        cache,
-      }),
+      entries,
       running,
-      workingSince: running
-        ? resolveThreadWorkingStartedAt({
-            latestRun: deriveThreadActivityRun(projection),
-            runtime: deriveThreadStructureRuntime(projection),
-          })
-        : null,
+      workingSince: running ? activeSince : null,
       hasOlder: state.history.hasMoreHistory,
+      present: (expandedRuns, expandedGroups) =>
+        deriveThreadFeedPresentation(
+          entries,
+          latestRun,
+          expandedRuns,
+          expandedGroups,
+          activeSince,
+          runlessSince !== null,
+          cache,
+        ),
     };
   });
 });

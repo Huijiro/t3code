@@ -25,6 +25,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type EnvironmentId,
   type KeybindingCommand,
+  type RunId,
   MessageId,
   type ModelSelection,
   type ProjectId,
@@ -92,6 +93,7 @@ import {
   connectPairingUrl,
   environmentProjects,
   feedAtom,
+  type FeedView,
   serverEnvironment,
   threadEnvironment,
   threadKey,
@@ -183,6 +185,12 @@ export function startApp(options: AppOptions): Promise<number> {
 /** The app on `registry`, drawn by `run`: tests pass a seeded registry and `createTestApp`. */
 const SIDE_ID = "subagent";
 
+function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
+  const next = new Set(set);
+  if (!next.delete(value)) next.add(value);
+  return next;
+}
+
 const ENTRY_COMMANDS = [
   "tui.entry.next",
   "tui.entry.previous",
@@ -260,6 +268,10 @@ export function mountApp<A extends AppHandle>(
     runSettings: new Map<string, string[]>(),
     /** A subagent of the open thread, shown read-only beside it. */
     side: null as ThreadRef | null,
+    /** Earlier runs opened from their "Worked for …" fold; new sets, so the feed's cache sees a change. */
+    expandedRuns: new Set<RunId>() as ReadonlySet<RunId>,
+    /** Tool groups opened past their "show more" row. */
+    expandedGroups: new Set<string>() as ReadonlySet<string>,
     composerFocused: false,
     /** The composer was focused last frame: focusing it again starts in insert mode. */
     composerWasFocused: false,
@@ -1585,6 +1597,9 @@ export function mountApp<A extends AppHandle>(
     return true;
   }
 
+  const shownEntries = (feed: FeedView) =>
+    feed.present?.(ui.expandedRuns, ui.expandedGroups) ?? feed.entries;
+
   /** Each transcript drawn last frame, by its pane id: what the entry commands act on. */
   const transcripts = new Map<
     string,
@@ -1601,7 +1616,7 @@ export function mountApp<A extends AppHandle>(
       ui.freeScroll.delete(feedKey);
       ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, to)));
     };
-    const entry = registry.get(feedAtom(refOf(thread))).entries[cursor];
+    const entry = shownEntries(registry.get(feedAtom(refOf(thread))))[cursor];
     switch (command) {
       case "tui.entry.next":
         return move(cursor + 1);
@@ -1620,9 +1635,14 @@ export function mountApp<A extends AppHandle>(
       case "tui.transcript.pageUp":
         return scrollTranscript(feedKey, view, -(view.rows - 1));
       case "tui.entry.toggle":
-        if (!entry || !entryToggles(entry)) return;
-        if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
-        else ui.expanded.add(entry.id);
+        if (entry?.type === "run-fold") {
+          if (!entry.workingSince) ui.expandedRuns = toggled(ui.expandedRuns, entry.runId);
+        } else if (entry?.type === "work-toggle") {
+          ui.expandedGroups = toggled(ui.expandedGroups, entry.groupId);
+        } else if (entry && entryToggles(entry)) {
+          if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
+          else ui.expanded.add(entry.id);
+        }
         return;
       case "tui.entry.open":
         if (!entry || !entryPages(entry)) return;
@@ -1793,19 +1813,20 @@ export function mountApp<A extends AppHandle>(
     const ref = refOf(thread);
     const feedKey = keyOf(thread);
     const feed = atoms.get(feedAtom(ref));
+    const entries = shownEntries(feed);
     const columns = rect.columns - 2;
     const now = Date.now();
     const waiting = threadMarker(thread, new Date(now).toISOString()).marker === "needs";
     const layout = feeds.layout(
       frame,
-      feed.entries,
+      entries,
       columns,
       ui.expanded,
       now,
       feed.running ? { since: feed.workingSince ?? new Date(now).toISOString(), waiting } : null,
     );
     if (feed.running && !waiting) animating = true;
-    const count = feed.entries.length;
+    const count = entries.length;
     const shift = feed.hasOlder ? 1 : 0;
     const view: TranscriptView = {
       rows: rect.rows,
