@@ -87,6 +87,8 @@ export function buildSidebar(input: {
   readonly collapsed: ReadonlySet<string>;
   /** New threads waiting to start, listed above everything else. */
   readonly queued?: ReadonlyArray<QueuedThread>;
+  /** Side chats, which no list shows, listed under their parent while one of them is open. */
+  readonly sideChats?: ReadonlyArray<EnvironmentThreadShell>;
 }): {
   readonly rows: ReadonlyArray<SidebarRow>;
   readonly order: ReadonlyArray<EnvironmentThreadShell>;
@@ -102,6 +104,12 @@ export function buildSidebar(input: {
     const parentId = shell.lineage.parentThreadId;
     if (parentId == null || shell.lineage.relationshipToParent !== "subagent") continue;
     if (!isBusySubagent(shell)) continue;
+    const parentKey = threadKey({ environmentId: shell.environmentId, threadId: parentId });
+    children.set(parentKey, [...(children.get(parentKey) ?? []), shell]);
+  }
+  for (const shell of input.sideChats ?? []) {
+    const parentId = shell.lineage.parentThreadId;
+    if (parentId == null) continue;
     const parentKey = threadKey({ environmentId: shell.environmentId, threadId: parentId });
     children.set(parentKey, [...(children.get(parentKey) ?? []), shell]);
   }

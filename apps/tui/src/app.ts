@@ -37,6 +37,7 @@ import {
 import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  CommandId,
   type EnvironmentId,
   type GitStackedAction,
   type KeybindingCommand,
@@ -56,6 +57,7 @@ import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import {
   type ComposerTrigger,
   detectComposerTrigger,
+  parseSideChatCommand,
   replaceTextRange,
   serializeComposerFileLink,
 } from "@t3tools/shared/composerTrigger";
@@ -621,6 +623,11 @@ export function mountApp<A extends AppHandle>(
   async function sendDraft(message: string, keepDrafting: boolean) {
     const draft = ui.draft;
     if (draft === null) return;
+    if (parseSideChatCommand(message)) {
+      ui.composer.set(DRAFT_KEY, message);
+      notice("Side chats start after the first message.");
+      return;
+    }
     const resolved = draftSettings(draft);
     if (draft.environmentId === null || resolved.project === null) {
       notice("Choose a project first: leader o.");
@@ -890,7 +897,112 @@ export function mountApp<A extends AppHandle>(
     notice(`Discarded "${truncate(item.title, 30)}" · leader u undoes`);
   }
 
+  /** Why `thread` can't start a side chat, or null: they don't nest, and need a server that forks. */
+  function sideChatUnavailable(thread: EnvironmentThreadShell): string | null {
+    if (thread.lineage.sideChat) return "Side chats can't start side chats.";
+    if (thread.lineage.relationshipToParent === "subagent") {
+      return "Subagent threads can't start side chats.";
+    }
+    const capabilities = config(thread.environmentId)?.environment.capabilities;
+    if (!capabilities) return "Side chats aren't ready yet. Try again in a moment.";
+    if (capabilities.sideChats !== true) {
+      return "Update this machine's T3 Code server to use side chats.";
+    }
+    return null;
+  }
+
+  /** The open thread's side chats, or its siblings when a side chat is open. */
+  function openSideChats(): ReadonlyArray<EnvironmentThreadShell> {
+    const open = openThread();
+    if (!open) return [];
+    const parentId = open.lineage.sideChat ? open.lineage.parentThreadId : open.id;
+    if (parentId == null) return [];
+    return atoms.get(
+      threadShells.sideChatsAtom({ environmentId: open.environmentId, threadId: parentId }),
+    );
+  }
+
+  /**
+   * `/btw` or `/side`, as web and mobile do it: forks the thread into a side chat that knows the
+   * conversation so far, sends the question there and opens it. The thread itself is untouched.
+   */
+  async function startSideChat(thread: EnvironmentThreadShell, prompt: string, typed: string) {
+    const draftKey = keyOf(thread);
+    const restore = (why: string) => {
+      if (!ui.composer.get(draftKey)) ui.composer.set(draftKey, typed);
+      notice(why);
+      redraw();
+    };
+    const unavailable = sideChatUnavailable(thread);
+    if (unavailable) return restore(unavailable);
+    if (!prompt) return restore("Type the question after /btw, then send it.");
+    let attachments: Awaited<ReturnType<typeof uploadImages>> = [];
+    try {
+      attachments = await uploadImages(ui.images.get(draftKey) ?? []);
+    } catch {
+      return restore("An attached image could not be read; the side chat was not started.");
+    }
+    const environmentId = thread.environmentId;
+    const targetThreadId = ThreadId.make(crypto.randomUUID());
+    notice("Starting a side chat…");
+    const fork = await runAtomCommand(
+      registry,
+      threadEnvironment.forkSideChat,
+      {
+        environmentId,
+        input: {
+          commandId: CommandId.make(crypto.randomUUID()),
+          sourceThreadId: thread.id,
+          targetThreadId,
+          title: "Side chat",
+        },
+      },
+      { reportFailure: false },
+    );
+    if (fork._tag !== "Success") return restore("Could not start a side chat.");
+    ui.images.delete(draftKey);
+    const turn = await runAtomCommand(
+      registry,
+      threadEnvironment.startTurn,
+      {
+        environmentId,
+        input: {
+          threadId: targetThreadId,
+          message: {
+            messageId: MessageId.make(crypto.randomUUID()),
+            role: "user",
+            text: prompt,
+            attachments,
+          },
+          modelSelection: ui.heldSwitches.get(draftKey) ?? thread.modelSelection,
+          titleSeed: deriveThreadTitleSeed({ text: prompt, attachments: [] }),
+          runtimeMode: thread.runtimeMode,
+          interactionMode: "default",
+          createdAt: new Date().toISOString(),
+          resendUntilAnswered: true,
+        },
+      },
+      { reportFailure: false },
+    );
+    if (turn._tag !== "Success") {
+      // Drops the empty side chat a failed start leaves behind.
+      void runAtomCommand(
+        registry,
+        threadEnvironment.delete,
+        { environmentId, input: { threadId: targetThreadId, onlyIfUnused: true } },
+        { reportFailure: false },
+      );
+      return restore("The side chat was created, but the question was not sent.");
+    }
+    ui.open = { kind: "thread", ref: { environmentId, threadId: targetThreadId } };
+    ui.sidebarKey = threadKey({ environmentId, threadId: targetThreadId });
+    notice("Side chat started. Its parent thread is above it in the sidebar.");
+    redraw();
+  }
+
   async function send(thread: EnvironmentThreadShell, message: string) {
+    const sideChat = parseSideChatCommand(message);
+    if (sideChat) return startSideChat(thread, sideChat.prompt, message);
     followLatest(keyOf(thread));
     // With an approval waiting, a message denies it and is the feedback, as on mobile.
     const approval = pending.find(
@@ -3607,6 +3719,7 @@ export function mountApp<A extends AppHandle>(
           cwd: threadFolder(thread)?.cwd ?? null,
           instanceId: thread.modelSelection?.instanceId ?? null,
           conversation: true,
+          sideChats: sideChatUnavailable(thread) === null,
         },
       };
     }
@@ -3616,7 +3729,7 @@ export function mountApp<A extends AppHandle>(
     return {
       draftKey: DRAFT_KEY,
       scope: environmentId
-        ? { environmentId, cwd: root, instanceId: null, conversation: false }
+        ? { environmentId, cwd: root, instanceId: null, conversation: false, sideChats: false }
         : null,
     };
   }
@@ -3702,6 +3815,8 @@ export function mountApp<A extends AppHandle>(
     readonly cwd: string | null;
     readonly instanceId: ModelSelection["instanceId"] | null;
     readonly conversation: boolean;
+    /** Whether `/btw` and `/side` can fork it into a side chat. */
+    readonly sideChats: boolean;
   }
 
   const triggerKey = (trigger: ComposerTrigger) =>
@@ -3777,6 +3892,16 @@ export function mountApp<A extends AppHandle>(
     const items: MenuItem[] = [];
     if ("model".includes(query)) {
       items.push({ label: "/model", detail: "Pick the model", replacement: "", run: modelPicker });
+    }
+    if (trigger.rangeStart === 0 && scope.sideChats) {
+      for (const name of ["btw", "side"]) {
+        if (!name.includes(query)) continue;
+        items.push({
+          label: `/${name}`,
+          detail: "Ask a side question in a side chat that knows this thread",
+          replacement: `/${name} `,
+        });
+      }
     }
     if (trigger.rangeStart === 0 && provider) {
       const commands = getProviderSlashCommandsForSlashMenu(
@@ -4112,9 +4237,11 @@ export function mountApp<A extends AppHandle>(
         frame,
         { ...title, x: title.x + 3, columns: title.columns - 4 },
         title.y,
-        thread.title,
+        thread.lineage.sideChat ? `↳ ${thread.title}` : thread.title,
         { bold: true },
-        [projectTitle, thread.branch].filter(Boolean).join(" · "),
+        [thread.lineage.sideChat ? "side chat" : null, projectTitle, thread.branch]
+          .filter(Boolean)
+          .join(" · "),
         frame.theme.muted,
       );
       text(frame, rule.x, rule.y, "─".repeat(rule.columns), frame.theme.muted);
@@ -4160,6 +4287,7 @@ export function mountApp<A extends AppHandle>(
         cwd: threadFolder(thread)?.cwd ?? null,
         instanceId: (ui.heldSwitches.get(key) ?? thread.modelSelection)?.instanceId ?? null,
         conversation: true,
+        sideChats: sideChatUnavailable(thread) === null,
       },
     );
     const held = ui.heldSwitches.get(key);
@@ -4234,6 +4362,7 @@ export function mountApp<A extends AppHandle>(
             cwd: resolved.project?.workspaceRoot ?? null,
             instanceId: resolved.model?.instanceId ?? null,
             conversation: false,
+            sideChats: false,
           }
         : undefined,
     );
@@ -4610,6 +4739,7 @@ export function mountApp<A extends AppHandle>(
       now: new Date().toISOString(),
       collapsed: ui.collapsed,
       queued: outbox.list(),
+      sideChats: openSideChats(),
     });
     sidebarRows = built.rows;
     order = built.order;
