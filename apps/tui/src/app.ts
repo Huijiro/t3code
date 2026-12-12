@@ -37,6 +37,7 @@ import {
 import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  type AssetResource,
   CommandId,
   type EnvironmentId,
   type GitStackedAction,
@@ -55,6 +56,8 @@ import {
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import { resolveViewedImageAsset } from "@t3tools/client-runtime/work-log/presentation";
 import {
   type ComposerTrigger,
   detectComposerTrigger,
@@ -71,6 +74,7 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import {
+  drawImage,
   drawLines,
   type Frame,
   Input,
@@ -101,6 +105,8 @@ import {
   entryPagerLines,
   entryPages,
   entryToggles,
+  type FeedBand,
+  type FeedPicture,
 } from "./feed.ts";
 import { type Marker, markerGlyph } from "./icons.ts";
 import { createDraftStore } from "./drafts.ts";
@@ -124,6 +130,7 @@ import {
 import { drawHints, drawPanel, drawSpread, type Hint, SPIN_MS, spinner, surface } from "./look.ts";
 import { drawPager, openPager, type Pager, pagerKeys } from "./pager.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
+import { type Picture, picture } from "./pictures.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
@@ -137,7 +144,9 @@ import { shortPaths } from "./links.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
+  assetEnvironment,
   connectionSummaryAtom,
+  environmentSession,
   connectPairingUrl,
   environmentProjects,
   feedAtom,
@@ -2729,6 +2738,7 @@ export function mountApp<A extends AppHandle>(
       ui.expanded,
       now,
       feed.running ? { since: feed.workingSince ?? new Date(now).toISOString(), waiting } : null,
+      columns >= 24 ? PICTURE_ROWS : 0,
     );
     if (feed.running && !waiting) animating = true;
     const count = entries.length;
@@ -2799,9 +2809,92 @@ export function mountApp<A extends AppHandle>(
         }
         ui.feedOffset.set(feedKey, offset);
         drawLines(frame, { ...rect, x: rect.x + 2, columns }, lines, offset);
+        drawBands(
+          frame,
+          { ...rect, x: rect.x + 4, columns: columns - 2 },
+          layout.bands,
+          offset - shift,
+          thread,
+        );
         drawScrollState(frame, rect, lines, offset, focused);
       },
     );
+  }
+
+  const PICTURE_ROWS = 10;
+
+  /** Images over the rows the feed held for them, where all of those rows are in view. */
+  function drawBands(
+    frame: Frame,
+    rect: Rect,
+    bands: ReadonlyArray<FeedBand>,
+    offset: number,
+    thread: EnvironmentThreadShell,
+  ) {
+    // A cell is about twice as tall as it is wide, unless the terminal says otherwise.
+    const tall = frame.cellSize ? frame.cellSize.height / frame.cellSize.width : 2;
+    const end = rect.x + rect.columns;
+    for (const band of bands) {
+      const top = band.line - offset;
+      if (top < 0 || top + band.rows > rect.rows) continue;
+      let x = rect.x;
+      for (const item of band.pictures) {
+        if (x >= end - 4) break;
+        const shown = threadPicture(thread, item);
+        if (shown.state === "ready") {
+          const { width, height } = shown.image;
+          const columns = Math.min(
+            end - x,
+            Math.max(1, Math.round((band.rows * tall * width) / height)),
+          );
+          drawImage(frame, { x, y: rect.y + top, columns, rows: band.rows }, shown.image);
+          x += columns + 2;
+        } else {
+          const label = shown.state === "loading" ? "Loading image…" : "Couldn't show this image.";
+          text(frame, x, rect.y + top, truncate(label, end - x), frame.theme.muted);
+          x += widthOf(label) + 2;
+        }
+      }
+    }
+  }
+
+  function threadPicture(thread: EnvironmentThreadShell, item: FeedPicture): Picture {
+    const resource: AssetResource | null =
+      item.kind === "attachment"
+        ? { _tag: "attachment", attachmentId: item.id, disposition: "inline" }
+        : (resolveViewedImageAsset(item.path, {
+            threadId: thread.id,
+            workspaceRoot:
+              thread.worktreePath ?? project(thread.environmentId, thread.projectId)?.workspaceRoot,
+          })?.resource ?? null);
+    if (resource === null) return { state: "failed" };
+    return picture(
+      `${thread.environmentId}\u0000${JSON.stringify(resource)}`,
+      () => fetchAsset(thread.environmentId, resource),
+      redraw,
+    );
+  }
+
+  /** An image's bytes, from the URL its server signs for it. */
+  function fetchAsset(environmentId: EnvironmentId, resource: AssetResource) {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      whenLoaded(assetEnvironment.createUrl({ environmentId, input: { resource } }), (made) => {
+        const connection = registry.get(
+          environmentSession.preparedConnectionValueAtom(environmentId),
+        );
+        const url =
+          made && connection._tag === "Some"
+            ? resolveAssetUrl(connection.value.httpBaseUrl, made.relativeUrl)
+            : null;
+        if (url === null) return reject(new Error("The server gave no URL for the image."));
+        // oxlint-disable-next-line effecttsgo/global-fetch -- the TUI's UI code runs outside Effect.
+        fetch(url)
+          .then((response) =>
+            response.ok ? response.arrayBuffer() : Promise.reject(new Error(`${response.status}`)),
+          )
+          .then((bytes) => resolve(new Uint8Array(bytes)), reject);
+      });
+    });
   }
 
   /** A thumb at the right edge for where the view is, and what's left below once you scroll up. */

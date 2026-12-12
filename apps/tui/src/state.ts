@@ -1,5 +1,6 @@
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { createAssetEnvironmentAtoms } from "@t3tools/client-runtime/state/assets";
 import { createEnvironmentCatalogAtoms } from "@t3tools/client-runtime/state/connections";
 import { createGitEnvironmentAtoms } from "@t3tools/client-runtime/state/git";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
@@ -44,6 +45,8 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "./runtime.ts";
+
+export const assetEnvironment = createAssetEnvironmentAtoms(connectionAtomRuntime);
 
 export const environmentCatalog = createEnvironmentCatalogAtoms(connectionAtomRuntime);
 /** A project's branches, for a new thread's worktree. */

@@ -12,6 +12,41 @@ export interface FeedLayout {
   readonly starts: ReadonlyArray<number>;
   /** The line after each entry's last, before any gap. */
   readonly ends: ReadonlyArray<number>;
+  /** Blank rows held for images, which the transcript draws over them. */
+  readonly bands: ReadonlyArray<FeedBand>;
+}
+
+/** An image the feed shows: one you attached, or a file the agent looked at. */
+export type FeedPicture =
+  | { readonly kind: "attachment"; readonly id: string }
+  | { readonly kind: "path"; readonly path: string };
+
+export interface FeedBand {
+  readonly line: number;
+  readonly rows: number;
+  readonly pictures: ReadonlyArray<FeedPicture>;
+}
+
+/** Only PNGs: the terminal gets pixels, and a PNG is the one format decoded here. */
+const isPng = (name: string) => /\.png$/i.test(name);
+const MOST_PICTURES = 4;
+
+function picturesOf(entry: ThreadFeedEntry): ReadonlyArray<FeedPicture> {
+  if (entry.type === "message") {
+    return entry.message.attachments
+      .filter(
+        (attachment) => attachment.type === "image" && /^image\/png$/i.test(attachment.mimeType),
+      )
+      .map((attachment) => ({ kind: "attachment" as const, id: attachment.id }))
+      .slice(0, MOST_PICTURES);
+  }
+  if (entry.type === "viewed-images") {
+    return entry.images
+      .filter((image) => !image.pending && isPng(image.path))
+      .map((image) => ({ kind: "path" as const, path: image.path }))
+      .slice(0, MOST_PICTURES);
+  }
+  return [];
 }
 
 /** Steps sit under the prose that led to them; a gap opens only where the speaker changes. */
@@ -408,10 +443,13 @@ export function createFeedRenderer() {
       now: number,
       /** The open run, for a last row that says it goes on or waits for you. */
       run: { readonly since: string; readonly waiting: boolean } | null = null,
+      /** How tall images are drawn, or 0 for none. */
+      pictureRows = 0,
     ): FeedLayout {
       const lines: Line[] = [];
       const starts: number[] = [];
       const ends: number[] = [];
+      const bands: FeedBand[] = [];
       const turning = frame.styles.style(frame.theme.primary);
       const glyph = `${spinner(now)} `;
       let previous: Kind | null = null;
@@ -432,6 +470,11 @@ export function createFeedRenderer() {
         lastSpins = spin >= 0;
         if (spin >= 0) spinning = lines.length + spin;
         lines.push(...laid);
+        const pictures = pictureRows > 0 ? picturesOf(entry) : [];
+        if (pictures.length > 0) {
+          bands.push({ line: lines.length, rows: pictureRows, pictures });
+          for (let row = 0; row < pictureRows; row++) lines.push([]);
+        }
         ends.push(lines.length);
       }
       // One spinner: the lowest live row, nearest where the work happens.
@@ -464,7 +507,7 @@ export function createFeedRenderer() {
       }
       // Room between the last line and the composer.
       lines.push([]);
-      return { lines, starts, ends };
+      return { lines, starts, ends, bands };
     },
   };
 }
