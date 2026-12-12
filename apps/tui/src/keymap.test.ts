@@ -79,7 +79,7 @@ describe("keymap", () => {
     expect(press(keymap, composer, [key("b", { ctrl: true })])).toEqual({ kind: "none" });
   });
 
-  it("the entry cursor rebinds, and vim in Tiles takes h/j/k/l for tiles", () => {
+  it("j/k scroll, J/K step by entry, both rebind, and vim in Tiles takes h/j/k/l", () => {
     const keymap = createKeymap(
       compileResolvedKeybindingsConfig([
         { key: "n", command: "tui.entry.next", when: "tui && transcriptFocus" },
@@ -87,12 +87,14 @@ describe("keymap", () => {
     );
     const run = (command: string) => ({ kind: "run", command });
     expect(press(keymap, transcript, [key("n")])).toEqual(run("tui.entry.next"));
-    expect(press(keymap, transcript, [key("j")])).toEqual(run("tui.entry.next"));
+    expect(press(keymap, transcript, [key("j")])).toEqual(run("tui.transcript.lineDown"));
+    expect(press(keymap, transcript, [key("J")])).toEqual(run("tui.entry.next"));
     expect(press(keymap, transcript, [key("G")])).toEqual(run("tui.entry.last"));
     expect(keymap.label("tui.entry.next", transcript)).toBe("n");
     const tiles = { ...transcript, tiles: true, vim: true };
     expect(press(keymap, tiles, [key("j")])).toEqual(run("tui.tile.down"));
-    expect(keymap.label("tui.entry.previous", tiles)).toBe("↑");
+    expect(keymap.label("tui.transcript.lineUp", tiles)).toBe("↑");
+    expect(keymap.label("tui.entry.previous", tiles)).toBe("K");
     expect(press(keymap, { ...tiles, vim: false }, [key("j", { alt: true })])).toEqual(
       run("tui.tile.down"),
     );

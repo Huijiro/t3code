@@ -3344,6 +3344,7 @@ export function mountApp<A extends AppHandle>(
     const bound = (...commands: KeybindingCommand[]) =>
       commands.map((command) => keymap().label(command, context) ?? "–").join("/");
     const entryHints: Hint[] = [
+      [bound("tui.transcript.lineDown", "tui.transcript.lineUp"), "scroll"],
       [bound("tui.entry.next", "tui.entry.previous"), "entries"],
       [bound("tui.entry.toggle"), "expand"],
       [bound("tui.entry.open"), "open"],

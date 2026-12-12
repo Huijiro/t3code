@@ -16,9 +16,9 @@ Threads you start while the server is away are kept and sent once it is back. A 
 - **Ctrl+P** opens the command palette, which lists every action, including **Settings…**.
 - **Tab** moves between the sidebar, the transcript, and the message box. **Esc** steps back out.
 - **Ctrl+H/J/K/L** move to the pane on the left, below, above, or on the right from anywhere, the message box included. In Tiles they carry on into the next tile. Ctrl+H and Ctrl+J need a terminal that tells them apart from Backspace and Enter: kitty, Ghostty, foot, WezTerm, or tmux with `extended-keys` on.
-- In the sidebar and transcript, `j`/`k` move, `Enter` opens or expands, and `i` goes to the message box.
+- In the sidebar, `j`/`k` move between threads. In the transcript, `j`/`k` (or **↓**/**↑**) scroll a line and `J`/`K` (or **Shift+↓**/**Shift+↑**) jump between entries. In both, `Enter` opens or expands, and `i` goes to the message box.
 - In the sidebar, `s` settles a thread, `a` archives it (**Leader u** brings it back), and `o` opens its menu.
-- In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, **Ctrl+D**/**Ctrl+U** scroll half a page, and **Ctrl+E**/**Ctrl+Y** (or **Shift+↓**/**Shift+↑**) scroll one line.
+- In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, and **Ctrl+D**/**Ctrl+U** scroll half a page.
 - **Leader .** (or `o` or a right-click on a thread in the sidebar, or **Thread actions…** in the palette) opens the thread's menu: rename, regenerate the title, pin, settle, snooze, mark unread, group, copy its ID, branch, or path, archive, and delete. In the sidebar it acts on every thread marked with `x`.
 - **Alt+↑**/**Alt+↓** move the highlighted thread up or down in **Pinned** and **Active**. Moving it onto a group adds it to the group; moving it past the group's first or last thread takes it out.
 
