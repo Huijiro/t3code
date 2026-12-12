@@ -53,6 +53,19 @@ import {
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import {
+  type ComposerTrigger,
+  detectComposerTrigger,
+  replaceTextRange,
+  serializeComposerFileLink,
+} from "@t3tools/shared/composerTrigger";
+import { isInsideMarkdownCode } from "@t3tools/shared/composerContextReferences";
+import {
+  getProviderSkillsForSlashMenu,
+  getProviderSlashCommandsForSlashMenu,
+  resolveProviderSkillsForCwd,
+  resolveProviderSlashCommandsForCwd,
+} from "@t3tools/client-runtime/providerSkills";
 import { type Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import {
   drawLines,
@@ -126,6 +139,8 @@ import {
   threadEnvironment,
   threadKey,
   type ThreadRef,
+  projectEnvironment,
+  providerWorkspaceSnapshotRefresh,
   threadShells,
   vcsActionManager,
   vcsEnvironment,
@@ -234,6 +249,14 @@ export function startApp(options: AppOptions): Promise<number> {
 const SIDE_ID = "subagent";
 const CHANGES_ID = "changes";
 
+interface MenuItem {
+  readonly label: string;
+  readonly detail: string;
+  /** The text the word becomes; null for a row that only informs. */
+  readonly replacement: string | null;
+  readonly run?: () => void;
+}
+
 /** A path cut from the front, so its file name stays: "…/src/app.ts". */
 const tail = (path: string, columns: number) =>
   widthOf(path) <= columns ? path : `…${path.slice(path.length - Math.max(1, columns - 1))}`;
@@ -330,6 +353,14 @@ export function mountApp<A extends AppHandle>(
     /** Which tab the right pane shows when a subagent is open too. */
     rightTab: "changes" as "changes" | "subagent",
     changesCursor: 0,
+    /** The composer menu's word and highlighted row, and a word whose menu Esc hid. */
+    menuFor: "",
+    menuIndex: 0,
+    menuDismissed: "",
+    /** The `@` query typed, and the one searched once typing paused. */
+    pathWanted: "",
+    pathQuery: "",
+    pathTimer: undefined as ReturnType<typeof setTimeout> | undefined,
     changesView: "uncommitted" as "uncommitted" | "branch" | "turns",
     /** The turn whose files the Turns view lists. */
     expandedTurn: null as number | null,
@@ -362,6 +393,17 @@ export function mountApp<A extends AppHandle>(
   let app: A | null = null;
   /** The composer's text field, from its latest frame, for vim's normal-mode keys. */
   let composerEditor: VimEditor | null = null;
+  /** The composer drawn last, to put a picked mention or command into its text. */
+  let composerPart: {
+    readonly state: { cursor: number };
+    readonly api: { setValue: (value: string) => void };
+  } | null = null;
+  /** The menu under the word being typed, while there is one; its keys come before the composer's. */
+  let composerMenu: {
+    readonly draftKey: string;
+    readonly trigger: ComposerTrigger;
+    readonly items: ReadonlyArray<MenuItem>;
+  } | null = null;
 
   const notice = (message: string) => {
     ui.notice = message;
@@ -2055,6 +2097,7 @@ export function mountApp<A extends AppHandle>(
       });
       return true;
     }
+    if (composerMenuKeys(key)) return true;
     if (vimKeys(key)) return true;
     if (layoutKeys(key)) return true;
     if (applyKeyOutcome(keymap().press(key, keyContext()), 1, key)) return true;
@@ -3519,12 +3562,191 @@ export function mountApp<A extends AppHandle>(
     });
   }
 
+  /** What a composer's `@`, `/` and `$` menus search: the checkout and the provider of the next turn. */
+  interface ComposerScope {
+    readonly environmentId: EnvironmentId;
+    readonly cwd: string | null;
+    readonly instanceId: ModelSelection["instanceId"] | null;
+    readonly conversation: boolean;
+  }
+
+  const triggerKey = (trigger: ComposerTrigger) =>
+    `${trigger.kind}:${trigger.rangeStart}:${trigger.query}`;
+
+  /** Files for `@`; built-in, provider and skill commands for `/`; skills for `$`. As web and mobile offer them. */
+  function menuItems(trigger: ComposerTrigger, scope: ComposerScope): ReadonlyArray<MenuItem> {
+    const query = trigger.query.toLowerCase();
+    if (trigger.kind === "path") {
+      if (!scope.cwd) return [];
+      if (ui.pathWanted !== trigger.query) {
+        ui.pathWanted = trigger.query;
+        clearTimeout(ui.pathTimer);
+        // One search per pause in typing, not per key.
+        ui.pathTimer = setTimeout(() => {
+          ui.pathQuery = ui.pathWanted;
+          redraw();
+        }, 200);
+      }
+      const result = atoms.get(
+        projectEnvironment.searchEntries({
+          environmentId: scope.environmentId,
+          input: {
+            cwd: scope.cwd,
+            query: ui.pathQuery.slice(0, 256).replace(/[\uD800-\uDBFF]$/, ""),
+            limit: 20,
+          },
+        }),
+      );
+      const found = AsyncResult.getOrElse(result, () => null);
+      if (!found) {
+        return [
+          {
+            label: result._tag === "Failure" ? "Couldn't search the files." : "Searching…",
+            detail: "",
+            replacement: null,
+          },
+        ];
+      }
+      return found.entries.map((entry) => {
+        const slash = entry.path.lastIndexOf("/");
+        return {
+          label: entry.path.slice(slash + 1) + (entry.kind === "directory" ? "/" : ""),
+          detail: slash > 0 ? entry.path.slice(0, slash) : "",
+          replacement: `${serializeComposerFileLink(entry.path)} `,
+        };
+      });
+    }
+    if (trigger.kind !== "slash-command" && trigger.kind !== "skill") return [];
+    const provider = scope.instanceId
+      ? atoms
+          .get(serverEnvironment.providersValueAtom(scope.environmentId))
+          ?.find((each) => each.instanceId === scope.instanceId)
+      : undefined;
+    const skills = provider
+      ? getProviderSkillsForSlashMenu(resolveProviderSkillsForCwd(provider, scope.cwd), true)
+      : [];
+    const skillQuery = query.replace(/^skill:/, "");
+    const skillItems = skills
+      .filter((skill) => skill.name.toLowerCase().includes(skillQuery))
+      .sort(
+        (a, b) =>
+          Number(!a.name.toLowerCase().startsWith(skillQuery)) -
+          Number(!b.name.toLowerCase().startsWith(skillQuery)),
+      )
+      .slice(0, 20)
+      .map((skill) => ({
+        label: trigger.kind === "skill" ? `$${skill.name}` : `skill:${skill.name}`,
+        detail: skill.shortDescription ?? skill.description ?? "",
+        replacement: `$${skill.name} `,
+      }));
+    if (trigger.kind === "skill") return skillItems;
+    const items: MenuItem[] = [];
+    if ("model".includes(query)) {
+      items.push({ label: "/model", detail: "Pick the model", replacement: "", run: modelPicker });
+    }
+    if (trigger.rangeStart === 0 && provider) {
+      const commands = getProviderSlashCommandsForSlashMenu(
+        resolveProviderSlashCommandsForCwd(provider, scope.cwd),
+        resolveProviderSkillsForCwd(provider, scope.cwd),
+      );
+      for (const command of commands) {
+        if (!command.name.toLowerCase().includes(query)) continue;
+        if (command.name === "compact" && !scope.conversation) continue;
+        items.push({
+          label: `/${command.name}`,
+          detail: command.description ?? "",
+          replacement: `/${command.name} `,
+        });
+      }
+    }
+    return [...items, ...skillItems];
+  }
+
+  /** Lists what the word at the cursor can become, above the composer. */
+  function drawComposerMenu(frame: Frame, rect: Rect, draftKey: string, scope: ComposerScope) {
+    if (!composerPart) return;
+    const value = ui.composer.get(draftKey) ?? "";
+    const cursor = composerPart.state.cursor;
+    const trigger = isInsideMarkdownCode(value, cursor)
+      ? null
+      : detectComposerTrigger(value, cursor);
+    if (!trigger || trigger.kind === "hash-reference") return;
+    const key = triggerKey(trigger);
+    if (ui.menuDismissed === key) return;
+    if (ui.menuFor !== key) {
+      ui.menuFor = key;
+      ui.menuIndex = 0;
+    }
+    const items = menuItems(trigger, scope);
+    if (items.length === 0) return;
+    ui.menuIndex = Math.max(0, Math.min(ui.menuIndex, items.length - 1));
+    composerMenu = { draftKey, trigger, items };
+    const shown = Math.min(8, items.length);
+    const top = Math.max(0, Math.min(ui.menuIndex - shown + 1, items.length - shown));
+    const box = {
+      x: rect.x,
+      y: Math.max(0, rect.y - shown - 2),
+      columns: rect.columns,
+      rows: shown + 2,
+    };
+    paint(frame, box, {});
+    const inner = drawPanel(frame, box, { style: frame.theme.muted });
+    items.slice(top, top + shown).forEach((item, index) => {
+      const y = inner.y + index;
+      const selected = top + index === ui.menuIndex;
+      const line = { x: inner.x, y, columns: inner.columns, rows: 1 };
+      if (selected) paint(frame, line, frame.theme.selection);
+      const base = selected ? frame.theme.selection : {};
+      const label = truncate(item.label, Math.max(8, Math.floor(inner.columns / 2)));
+      text(
+        frame,
+        inner.x + 1,
+        y,
+        label,
+        item.replacement === null ? { ...base, ...frame.theme.muted } : base,
+      );
+      const room = inner.columns - widthOf(label) - 4;
+      if (item.detail && room > 4) {
+        text(frame, inner.x + 3 + widthOf(label), y, truncate(item.detail, room), {
+          ...base,
+          ...frame.theme.muted,
+        });
+      }
+    });
+  }
+
+  /** Up/Down move through the composer's menu, Tab or Enter picks, Esc hides it until the word changes. */
+  function composerMenuKeys(key: Key): boolean {
+    const menu = composerMenu;
+    if (!menu || !isFocused("composer")) return false;
+    if (matchesShortcut(key, "down") || matchesShortcut(key, "ctrl+n")) ui.menuIndex++;
+    else if (matchesShortcut(key, "up") || matchesShortcut(key, "ctrl+p")) ui.menuIndex--;
+    else if (matchesShortcut(key, "escape")) ui.menuDismissed = triggerKey(menu.trigger);
+    else if (matchesShortcut(key, "tab") || matchesShortcut(key, "enter")) {
+      const item = menu.items[ui.menuIndex];
+      if (!item || item.replacement === null || !composerPart) return true;
+      const value = ui.composer.get(menu.draftKey) ?? "";
+      // A trailing space already there takes the place of the one the replacement ends with.
+      const end =
+        item.replacement.endsWith(" ") && value[menu.trigger.rangeEnd] === " "
+          ? menu.trigger.rangeEnd + 1
+          : menu.trigger.rangeEnd;
+      const next = replaceTextRange(value, menu.trigger.rangeStart, end, item.replacement);
+      ui.composer.set(menu.draftKey, next.text);
+      composerPart.api.setValue(next.text);
+      composerPart.state.cursor = next.cursor;
+      item.run?.();
+    } else return false;
+    return true;
+  }
+
   function drawComposer(
     frame: Frame,
     rect: Rect,
     draftKey: string,
     placeholder: string,
     onSubmit: (message: string) => void,
+    scope?: ComposerScope,
   ) {
     const focused = isFocused("composer");
     if (focused && !ui.composerWasFocused) ui.vim = createVim();
@@ -3571,6 +3793,7 @@ export function mountApp<A extends AppHandle>(
           focus("composer");
         }
         composerEditor = root.api;
+        composerPart = root;
         text(frame, inner.x + 1, inner.y, normal ? "❮" : "❯", {
           ...raised,
           ...(!focused ? frame.theme.muted : normal ? frame.theme.warning : frame.theme.primary),
@@ -3578,6 +3801,18 @@ export function mountApp<A extends AppHandle>(
         Textarea.Field(root, { ...inner, x: inner.x + 3, columns: inner.columns - 4 });
       },
     );
+    if (focused && !normal && scope) {
+      if (scope.cwd && scope.instanceId) {
+        atoms.get(
+          providerWorkspaceSnapshotRefresh({
+            environmentId: scope.environmentId,
+            instanceId: scope.instanceId,
+            cwd: scope.cwd,
+          }),
+        );
+      }
+      drawComposerMenu(frame, rect, draftKey, scope);
+    }
   }
 
   function composerRows(draftKey: string, columns: number) {
@@ -3759,6 +3994,12 @@ export function mountApp<A extends AppHandle>(
         ? "An approval is waiting: a message denies it with feedback"
         : `Message ${thread.title}`,
       (message) => void send(thread, message),
+      {
+        environmentId: thread.environmentId,
+        cwd: threadFolder(thread)?.cwd ?? null,
+        instanceId: (ui.heldSwitches.get(key) ?? thread.modelSelection)?.instanceId ?? null,
+        conversation: true,
+      },
     );
     const held = ui.heldSwitches.get(key);
     const running = atoms.get(feedAtom(refOf(thread))).running;
@@ -3826,6 +4067,14 @@ export function mountApp<A extends AppHandle>(
       DRAFT_KEY,
       "Ask anything, or describe the change",
       (message) => void sendDraft(message, false),
+      draft.environmentId
+        ? {
+            environmentId: draft.environmentId,
+            cwd: resolved.project?.workspaceRoot ?? null,
+            instanceId: resolved.model?.instanceId ?? null,
+            conversation: false,
+          }
+        : undefined,
     );
     y += inputRows;
     drawStatus(
@@ -4109,68 +4358,74 @@ export function mountApp<A extends AppHandle>(
           ["esc", "transcript"],
           ["space", "leader"],
         ]
-      : isFocused("composer")
+      : composerMenu && isFocused("composer")
         ? [
-            ["enter", "send"],
-            ["shift+enter", "new line"],
-            ["esc", settings.vim ? "normal" : "transcript"],
-            ["ctrl+hjkl", "panes"],
-            ["ctrl+space", "leader"],
-            ["ctrl+p", "palette"],
+            ["↑↓", "choose"],
+            ["tab/enter", "insert"],
+            ["esc", "hide"],
           ]
-        : isFocused(CARD_ID)
+        : isFocused("composer")
           ? [
-              ["↑↓", "choose"],
-              ["enter", "answer"],
-              ["esc", "back to composer"],
-              ["ctrl+x", "interrupt"],
+              ["enter", "send"],
+              ["shift+enter", "new line"],
+              ["esc", settings.vim ? "normal" : "transcript"],
+              ["ctrl+hjkl", "panes"],
+              ["ctrl+space", "leader"],
+              ["ctrl+p", "palette"],
             ]
-          : isFocused("sidebar")
+          : isFocused(CARD_ID)
             ? [
-                ["j/k", "move"],
-                ["enter", "open"],
-                ["x", "mark"],
-                ["s", "settle"],
-                ["a", "archive"],
-                ["o", "options"],
-                ["space", "leader"],
-                ["i", "compose"],
-                ["ctrl+p", "palette"],
+                ["↑↓", "choose"],
+                ["enter", "answer"],
+                ["esc", "back to composer"],
+                ["ctrl+x", "interrupt"],
               ]
-            : isFocused("transcript") && ui.open?.kind === "queued"
+            : isFocused("sidebar")
               ? [
-                  ["r", "retry"],
-                  ["e", "edit"],
-                  ["d", "discard"],
-                  ["h", "sidebar"],
+                  ["j/k", "move"],
+                  ["enter", "open"],
+                  ["x", "mark"],
+                  ["s", "settle"],
+                  ["a", "archive"],
+                  ["o", "options"],
+                  ["space", "leader"],
+                  ["i", "compose"],
                   ["ctrl+p", "palette"],
                 ]
-              : isFocused(SIDE_ID)
-                ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
-                : isFocused(CHANGES_ID)
-                  ? [
-                      ...((ui.changesView === "turns"
-                        ? [
-                            ["enter", "open"],
-                            ["r", "revert"],
-                          ]
-                        : [
-                            ["j/k", "files"],
-                            ["enter", "diff"],
-                          ]) as Hint[]),
-                      ["c", "commit/push"],
-                      ["< >", "views"],
-                      ["h", "thread"],
-                      ["q", "close"],
-                      ...(sideThread() ? ([["[ ]", "subagent"]] as Hint[]) : []),
-                      ["space", "leader"],
-                    ]
-                  : isFocused("transcript")
-                    ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
-                    : [
+              : isFocused("transcript") && ui.open?.kind === "queued"
+                ? [
+                    ["r", "retry"],
+                    ["e", "edit"],
+                    ["d", "discard"],
+                    ["h", "sidebar"],
+                    ["ctrl+p", "palette"],
+                  ]
+                : isFocused(SIDE_ID)
+                  ? [...entryHints.slice(0, 4), ["h", "parent"], ["q", "close"]]
+                  : isFocused(CHANGES_ID)
+                    ? [
+                        ...((ui.changesView === "turns"
+                          ? [
+                              ["enter", "open"],
+                              ["r", "revert"],
+                            ]
+                          : [
+                              ["j/k", "files"],
+                              ["enter", "diff"],
+                            ]) as Hint[]),
+                        ["c", "commit/push"],
+                        ["< >", "views"],
+                        ["h", "thread"],
+                        ["q", "close"],
+                        ...(sideThread() ? ([["[ ]", "subagent"]] as Hint[]) : []),
                         ["space", "leader"],
-                        ["ctrl+p", "palette"],
-                      ];
+                      ]
+                    : isFocused("transcript")
+                      ? [...entryHints, sideHint, ["space", "leader"], ["i", "compose"]]
+                      : [
+                          ["space", "leader"],
+                          ["ctrl+p", "palette"],
+                        ];
     drawHints(frame, x, rect.y, columns, hints);
   }
 
@@ -4202,6 +4457,7 @@ export function mountApp<A extends AppHandle>(
     if (ui.open === null) ui.open = { kind: "draft" };
     if (ui.sidebarKey === null && sidebarRows[0]) ui.sidebarKey = sidebarRows[0].key;
 
+    composerMenu = null;
     shell(frame, { id: "shell", keysFirst }, () => {
       const [header, body, footer] = cut(frame.rect, "rows", [1, -1, 1]);
       drawHeader(frame, header, summary.environments);

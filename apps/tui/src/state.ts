@@ -10,7 +10,11 @@ import {
   createVcsEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/vcs";
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
-import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
+import {
+  createEnvironmentProjectAtoms,
+  createProjectEnvironmentAtoms,
+} from "@t3tools/client-runtime/state/projects";
+import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "@t3tools/client-runtime/providerSkills";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
@@ -96,6 +100,15 @@ export const threadShells = createEnvironmentThreadShellAtoms({
 export const environmentProjects = createEnvironmentProjectAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
+});
+/** File search for the composer's `@` mentions. */
+export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRuntime, {
+  projectAtom: environmentProjects.projectAtom,
+});
+/** Keeps a checkout's skills and slash commands fresh while the composer is open in it. */
+export const providerWorkspaceSnapshotRefresh = createProviderWorkspaceSnapshotRefreshAtomFamily({
+  providers: serverEnvironment.providersValueAtom,
+  refreshProviders: serverEnvironment.refreshProviders,
 });
 
 export interface ThreadRef {
