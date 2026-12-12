@@ -4,6 +4,13 @@ import type { Line, StyleInput, Styles } from "tui";
 const URL = /https?:\/\/[^\s<>()`"'\]]*[^\s<>()`"'\].,;:!?]/g;
 const PATH = /(?<![\w/.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*\w/g;
 
+/** Absolute paths cut to their last two parts, for one-line step summaries. */
+export const shortPaths = (text: string) =>
+  text.replace(PATH, (path) => {
+    const parts = path.split("/").filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
+  });
+
 /** Bare URLs in Markdown become autolinks, so the renderer links them; code stays as written. */
 export function autolinkMarkdown(markdown: string): string {
   if (!markdown.includes("http")) return markdown;

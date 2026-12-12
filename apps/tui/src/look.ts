@@ -10,6 +10,22 @@ import {
   widthOf,
 } from "tui";
 
+/** How often a live spinner moves: low, since it only says that work goes on. */
+export const SPIN_MS = 150;
+const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+/** The spinner's frame at `now`; every spinner on screen turns together. */
+export const spinner = (now: number) => SPINNER[Math.floor(now / SPIN_MS) % SPINNER.length]!;
+
+/** How long since `since`: 12s, 3m 05s, 1h 02m. */
+export function elapsed(since: string, now: number) {
+  const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
 /** A raised background, a tint of the terminal's own; null until the terminal says what it is. */
 export const surface = (frame: Frame) => surfaceOf(frame.theme, frame.tint);
 

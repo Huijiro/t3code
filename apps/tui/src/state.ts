@@ -4,9 +4,14 @@ import { createEnvironmentCatalogAtoms } from "@t3tools/client-runtime/state/con
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
 import { createEnvironmentSessionAtoms } from "@t3tools/client-runtime/state/session";
 import { createEnvironmentShellAtoms } from "@t3tools/client-runtime/state/shell";
+import {
+  deriveThreadActivityRun,
+  deriveThreadStructureRuntime,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -101,10 +106,18 @@ export interface FeedView {
   readonly status: string;
   readonly entries: ReadonlyArray<ThreadFeedEntry>;
   readonly running: boolean;
+  /** When the running run started working, for its elapsed time. */
+  readonly workingSince: string | null;
   readonly hasOlder: boolean;
 }
 
-const EMPTY_FEED: FeedView = { status: "empty", entries: [], running: false, hasOlder: false };
+const EMPTY_FEED: FeedView = {
+  status: "empty",
+  entries: [],
+  running: false,
+  workingSince: null,
+  hasOlder: false,
+};
 
 const threadFeedAtom = Atom.family((key: string) => {
   const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
@@ -118,6 +131,7 @@ const threadFeedAtom = Atom.family((key: string) => {
       return state === null ? EMPTY_FEED : { ...EMPTY_FEED, status: state.status };
     }
     const projection = state.data.value;
+    const running = projection.runs.some((run) => run.status === "running");
     return {
       status: state.status,
       entries: buildThreadFeed(projection.visibleTurnItems, {
@@ -125,7 +139,13 @@ const threadFeedAtom = Atom.family((key: string) => {
         nodes: projection.nodes,
         cache,
       }),
-      running: projection.runs.some((run) => run.status === "running"),
+      running,
+      workingSince: running
+        ? resolveThreadWorkingStartedAt({
+            latestRun: deriveThreadActivityRun(projection),
+            runtime: deriveThreadStructureRuntime(projection),
+          })
+        : null,
       hasOlder: state.history.hasMoreHistory,
     };
   });

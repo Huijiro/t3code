@@ -100,7 +100,10 @@ function mount(shells: ReadonlyArray<EnvironmentThreadShell> = [thread], columns
       ...shells.flatMap((shell, index) => {
         const ref = { environmentId, threadId: shell.id };
         return [
-          [feedAtom(ref), { status: "ready", entries: [], running: false, hasOlder: false }],
+          [
+            feedAtom(ref),
+            { status: "ready", entries: [], running: false, workingSince: null, hasOlder: false },
+          ],
           [
             threadDetails.pendingRequestsAtom(ref),
             index === 0 ? approval : { approvals: [], userInputs: [] },

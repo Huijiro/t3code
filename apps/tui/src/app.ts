@@ -73,7 +73,7 @@ import {
   type KeyOutcome,
   sequenceHints,
 } from "./keymap.ts";
-import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
+import { drawHints, drawPanel, drawSpread, type Hint, SPIN_MS, spinner, surface } from "./look.ts";
 import { drawPager, openPager, type Pager, pagerKeys } from "./pager.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
@@ -273,6 +273,8 @@ export function mountApp<A extends AppHandle>(
   let sidebarRows: ReadonlyArray<SidebarRow> = [];
   let order: ReadonlyArray<EnvironmentThreadShell> = [];
   let pending: Pending[] = [];
+  /** Whether the last frame showed work going on, so the next one comes soon. */
+  let animating = false;
 
   let app: A | null = null;
   /** The composer's text field, from its latest frame, for vim's normal-mode keys. */
@@ -1753,10 +1755,14 @@ export function mountApp<A extends AppHandle>(
                 : row.marker === "working"
                   ? frame.theme.primary
                   : muted;
-        text(frame, inner.x + indent, y, markerGlyph(settings.icons, row.marker), {
-          ...on,
-          ...markStyle,
-        });
+        if (row.marker === "working") animating = true;
+        text(
+          frame,
+          inner.x + indent,
+          y,
+          row.marker === "working" ? spinner(now) : markerGlyph(settings.icons, row.marker),
+          { ...on, ...markStyle },
+        );
         const titleStyle =
           row.unseen || isOpen
             ? { ...on, bold: true }
@@ -1788,7 +1794,17 @@ export function mountApp<A extends AppHandle>(
     const feedKey = keyOf(thread);
     const feed = atoms.get(feedAtom(ref));
     const columns = rect.columns - 2;
-    const layout = feeds.layout(frame, feed.entries, columns, ui.expanded, Date.now());
+    const now = Date.now();
+    const waiting = threadMarker(thread, new Date(now).toISOString()).marker === "needs";
+    const layout = feeds.layout(
+      frame,
+      feed.entries,
+      columns,
+      ui.expanded,
+      now,
+      feed.running ? { since: feed.workingSince ?? new Date(now).toISOString(), waiting } : null,
+    );
+    if (feed.running && !waiting) animating = true;
     const count = feed.entries.length;
     const shift = feed.hasOlder ? 1 : 0;
     const view: TranscriptView = {
@@ -1837,7 +1853,7 @@ export function mountApp<A extends AppHandle>(
         } else {
           const cursor = Math.min(ui.feedCursor.get(feedKey) ?? count - 1, count - 1);
           const start = layout.starts[cursor]! + shift;
-          const end = (layout.starts[cursor + 1] ?? layout.lines.length) + shift;
+          const end = layout.ends[cursor]! + shift;
           const previous = ui.feedOffset.get(feedKey) ?? Math.max(0, lines.length - rect.rows);
           offset = previous;
           if (!ui.freeScroll.has(feedKey)) {
@@ -1846,7 +1862,7 @@ export function mountApp<A extends AppHandle>(
           }
           offset = Math.max(0, Math.min(offset, Math.max(0, lines.length - rect.rows)));
           if (focused) {
-            for (let y = Math.max(start, offset); y < Math.min(end - 1, offset + rect.rows); y++) {
+            for (let y = Math.max(start, offset); y < Math.min(end, offset + rect.rows); y++) {
               text(frame, rect.x, rect.y + y - offset, "▌", frame.theme.primary);
             }
           }
@@ -2229,8 +2245,7 @@ export function mountApp<A extends AppHandle>(
     let x = rect.x + 1;
     const end = rect.x + rect.columns;
     if (options.running) {
-      x = text(frame, x, rect.y, "◌ working", frame.theme.warning);
-      x = text(frame, x, rect.y, "  ctrl+x stops", frame.theme.muted);
+      x = text(frame, x, rect.y, "working · ctrl+x stops", frame.theme.muted);
       x = text(frame, x, rect.y, "   ", {});
     }
     segments.forEach(([label, style], index) => {
@@ -2266,7 +2281,13 @@ export function mountApp<A extends AppHandle>(
     const { marker } = threadMarker(thread, new Date().toISOString());
     visitWhenConnected(thread, marker, connectedEnvironments.has(thread.environmentId));
     if (titled) {
-      text(frame, title.x + 1, title.y, markerGlyph(settings.icons, marker), frame.theme.primary);
+      text(
+        frame,
+        title.x + 1,
+        title.y,
+        marker === "working" ? spinner(Date.now()) : markerGlyph(settings.icons, marker),
+        frame.theme.primary,
+      );
       drawSpread(
         frame,
         { ...title, x: title.x + 3, columns: title.columns - 4 },
@@ -2538,9 +2559,11 @@ export function mountApp<A extends AppHandle>(
   ) {
     const now = new Date().toISOString();
     const openKey = ui.open?.kind === "thread" ? threadKey(ui.open.ref) : null;
-    const elsewhere = order.filter(
-      (thread) => keyOf(thread) !== openKey && threadMarker(thread, now).marker === "needs",
+    const markers = order.map((thread) => [thread, threadMarker(thread, now).marker] as const);
+    const elsewhere = markers.filter(
+      ([thread, marker]) => keyOf(thread) !== openKey && marker === "needs",
     );
+    const working = markers.filter(([, marker]) => marker === "working").length;
     const raised = surface(frame);
     if (raised) paint(frame, rect, raised);
     const on = raised ?? {};
@@ -2562,12 +2585,19 @@ export function mountApp<A extends AppHandle>(
         { ...on, ...frame.theme.muted },
       );
     }
+    let right = rect.x + rect.columns - 1;
     if (elsewhere.length > 0) {
       const label = ` ${elsewhere.length} need${elsewhere.length === 1 ? "s" : ""} you · leader n `;
-      text(frame, rect.x + rect.columns - label.length - 1, rect.y, label, {
-        ...frame.theme.warning,
-        inverse: true,
-      });
+      right -= label.length;
+      text(frame, right, rect.y, label, { ...frame.theme.warning, inverse: true });
+      right -= 2;
+    }
+    if (working > 0) {
+      animating = true;
+      const label = `${working} working`;
+      right -= label.length;
+      text(frame, right, rect.y, label, { ...on, ...frame.theme.muted });
+      text(frame, right - 2, rect.y, spinner(Date.now()), { ...on, ...frame.theme.primary });
     }
   }
 
@@ -2686,6 +2716,7 @@ export function mountApp<A extends AppHandle>(
   }
 
   function view(frame: Frame) {
+    animating = false;
     const summary = atoms.get(connectionSummaryAtom);
     if (summary.ready && summary.environments.length === 0) {
       drawPairing(frame);
@@ -2759,22 +2790,24 @@ export function mountApp<A extends AppHandle>(
   });
   redraw = () => app?.redraw();
 
-  // Elapsed times in the feed tick once a second while the open thread runs.
-  const ticker = setInterval(() => {
+  // Spinners and elapsed times move only while something on screen works; idle, nothing redraws.
+  let ticker: ReturnType<typeof setTimeout>;
+  const tick = () => {
     if (ui.notice && Date.now() - ui.noticeAt > NOTICE_MS) {
       ui.notice = "";
       app?.redraw();
     }
-    const thread = openThread();
-    if (thread && registry.get(feedAtom(refOf(thread))).running) app?.redraw();
-  }, 1000);
+    if (animating) app?.redraw();
+    ticker = setTimeout(tick, animating ? SPIN_MS : 1000);
+  };
+  ticker = setTimeout(tick, 1000);
 
   if (options.pairingUrl) void pair(options.pairingUrl);
 
   return {
     app,
     dispose: () => {
-      clearInterval(ticker);
+      clearTimeout(ticker);
       outbox.dispose();
       drafts.flush();
       atoms.dispose();

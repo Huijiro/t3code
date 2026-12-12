@@ -1,5 +1,6 @@
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
-import { autolinkMarkdown, linkedLine } from "./links.ts";
+import { autolinkMarkdown, linkedLine, shortPaths } from "./links.ts";
+import { elapsed, spinner } from "./look.ts";
 import { createMarkdown, type Frame, type Line, surfaceOf, truncate, widthOf, wrap } from "tui";
 
 /** Inline detail stops here; the rest waits for the pager. */
@@ -9,12 +10,32 @@ export interface FeedLayout {
   readonly lines: ReadonlyArray<Line>;
   /** The first line of each entry, by index. */
   readonly starts: ReadonlyArray<number>;
+  /** The line after each entry's last, before any gap. */
+  readonly ends: ReadonlyArray<number>;
 }
 
-const elapsed = (since: string, now: number) => {
-  const seconds = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+/** Steps sit under the prose that led to them; a gap opens only where the speaker changes. */
+type Kind = "you" | "prose" | "step" | "card";
+
+const kindOf = (entry: ThreadFeedEntry): Kind => {
+  switch (entry.type) {
+    case "message":
+      return entry.message.role === "user" ? "you" : "prose";
+    case "activity-group":
+    case "work-toggle":
+    case "run-fold":
+    case "thinking":
+      return "step";
+    default:
+      return "card";
+  }
 };
+
+const gapBetween = (previous: Kind | null, next: Kind) =>
+  previous === null || (next === "step" && (previous === "step" || previous === "prose")) ? 0 : 1;
+
+/** Secondary rows hang this far in from the prose. */
+const STEP_INDENT = "  ";
 
 /** What `y` copies for an entry. */
 export function entryCopyText(entry: ThreadFeedEntry): string {
@@ -94,11 +115,13 @@ export const entryToggles = (entry: ThreadFeedEntry) =>
 
 /**
  * Lays the feed out as lines, caching each entry by its content, width and expansion, so a frame
- * while text streams in lays out only the entry that changed.
+ * while text streams in lays out only the entry that changed. A live step's spinner is the one
+ * span patched per frame; the cached lines stay as they are.
  */
 export function createFeedRenderer() {
   let markdown: ReturnType<typeof createMarkdown> | null = null;
-  const cache = new Map<string, { source: string; lines: Line[] }>();
+  /** `spin` is the line whose glyph (its second span) turns while the entry is live, or -1. */
+  const cache = new Map<string, { source: string; lines: Line[]; spin: number }>();
 
   function entryLines(
     frame: Frame,
@@ -106,12 +129,34 @@ export function createFeedRenderer() {
     columns: number,
     expanded: boolean,
     now: number,
-  ): Line[] {
+  ): { lines: Line[]; spin: number } {
     markdown ??= createMarkdown(frame.styles, frame.theme);
     const style = frame.styles.style.bind(frame.styles);
     const muted = style(frame.theme.muted);
+    const plain = style({});
+    /** One secondary row: indent, glyph, then text, each its own span. */
+    const stepRow = (
+      indent: string,
+      glyph: string,
+      glyphStyle: number,
+      label: string,
+      tail: ReadonlyArray<readonly [string, number]> = [],
+    ): Line => {
+      const room = Math.max(1, columns - indent.length - 2);
+      const tailWidth = tail.reduce((sum, [text]) => sum + widthOf(text), 0);
+      const fitted =
+        tailWidth < room - 8
+          ? truncate(label, room - tailWidth)
+          : truncate(label + tail.map(([text]) => text).join(""), room);
+      return [
+        { text: indent, style: plain },
+        { text: `${glyph} `, style: glyphStyle },
+        { text: fitted, style: muted },
+        ...(tailWidth < room - 8 ? tail.map(([text, s]) => ({ text, style: s })) : []),
+      ];
+    };
     let source: string;
-    let layout: () => Line[];
+    let layout: () => { lines: Line[]; spin: number };
     switch (entry.type) {
       case "message": {
         const { role, text, streaming } = entry.message;
@@ -125,66 +170,70 @@ export function createFeedRenderer() {
                 const bodyInput = raised ?? { bold: true };
                 const pad = style(raised ?? {});
                 const width = Math.max(1, columns - 3);
-                const blank = (): Line => [
-                  { text: "▌", style: bar },
-                  { text: " ".repeat(columns - 1), style: pad },
-                ];
-                return [
-                  ...(raised ? [blank()] : []),
-                  ...wrap(text, width).map((line): Line => [
+                return {
+                  lines: wrap(text, width).map((line): Line => [
                     { text: "▌ ", style: bar },
                     ...linkedLine(line, bodyInput, frame.styles),
                     { text: " ".repeat(Math.max(0, width - widthOf(line) + 1)), style: pad },
                   ]),
-                  ...(raised ? [blank()] : []),
-                  [],
-                ];
+                  spin: -1,
+                };
               }
-            : () => [
-                ...markdown!.lines(autolinkMarkdown(text) + (streaming ? "▍" : ""), columns),
-                [],
-              ];
+            : () => {
+                const lines = markdown!.lines(
+                  streaming ? `${autolinkMarkdown(text).trimEnd()}▍` : autolinkMarkdown(text),
+                  columns,
+                );
+                while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
+                return { lines, spin: -1 };
+              };
         break;
       }
       case "activity-group": {
-        source = `a\u0000${expanded}\u0000${entry.activities.map((a) => `${a.summary}\u0001${a.status}\u0001${a.detail ?? ""}`).join("\u0002")}`;
+        source = `a\u0000${expanded}\u0000${entry.activities.map((a) => `${a.summary}\u0001${a.status}\u0001${a.live === true}\u0001${a.detail ?? ""}`).join("\u0002")}`;
         layout = () => {
           const failed = style(frame.theme.destructive);
-          const glyph = (live: boolean | undefined, status: string | null) =>
-            status === "failure" ? "✗" : live ? "◌" : "•";
           const activities = entry.activities;
+          const glyph = (status: string | null) => (status === "failure" ? "✗" : "·");
+          const glyphStyle = (status: string | null) => (status === "failure" ? failed : muted);
+          const liveAt = activities.findLastIndex((activity) => activity.live === true);
           if (!expanded) {
             const last = activities.at(-1);
-            const count = activities.length > 1 ? `${activities.length} steps · ` : "";
-            const anyFailed = activities.some((activity) => activity.status === "failure");
-            return [
-              [
-                {
-                  text: truncate(
-                    `${activities.length > 1 ? "▸" : glyph(last?.live ?? false, last?.status ?? "")} ${count}${last?.summary ?? ""}`,
-                    columns,
-                  ),
-                  style: anyFailed ? failed : muted,
-                },
+            const failures = activities.filter((activity) => activity.status === "failure").length;
+            const many = activities.length > 1;
+            const tail: Array<readonly [string, number]> = [];
+            if (many) tail.push([` · ${activities.length} steps`, muted]);
+            if (failures > 0) tail.push([` · ${failures} failed`, failed]);
+            return {
+              lines: [
+                stepRow(
+                  STEP_INDENT,
+                  failures > 0 && !many ? "✗" : many ? "▸" : "·",
+                  failures > 0 ? failed : muted,
+                  shortPaths(last?.summary ?? ""),
+                  tail,
+                ),
               ],
-              [],
-            ];
+              spin: liveAt >= 0 ? 0 : -1,
+            };
           }
           const lines: Line[] = [];
-          if (activities.length > 1)
-            lines.push([{ text: `▾ ${activities.length} steps`, style: muted }]);
-          for (const activity of activities) {
-            lines.push([
-              {
-                text: truncate(
-                  `${glyph(activity.live, activity.status)} ${activity.summary}`,
-                  columns,
-                ),
-                style: activity.status === "failure" ? failed : muted,
-              },
-            ]);
+          let spin = -1;
+          const many = activities.length > 1;
+          const indent = many ? `${STEP_INDENT}  ` : STEP_INDENT;
+          if (many) lines.push(stepRow(STEP_INDENT, "▾", muted, `${activities.length} steps`));
+          activities.forEach((activity, index) => {
+            if (index === liveAt) spin = lines.length;
+            lines.push(
+              stepRow(
+                indent,
+                glyph(activity.status),
+                glyphStyle(activity.status),
+                shortPaths(activity.summary),
+              ),
+            );
             const detail = activity.detail ?? "";
-            if (detail === "") continue;
+            if (detail === "") return;
             const detailLines = detail.split("\n");
             for (const line of detailLines.slice(0, INLINE_DETAIL_LINES)) {
               const tone = line.startsWith("+")
@@ -192,67 +241,72 @@ export function createFeedRenderer() {
                 : line.startsWith("-")
                   ? frame.theme.destructive
                   : frame.theme.muted;
-              lines.push(linkedLine(truncate(`  ${line}`, columns), tone, frame.styles));
+              lines.push(linkedLine(truncate(`${indent}  ${line}`, columns), tone, frame.styles));
             }
             if (detailLines.length > INLINE_DETAIL_LINES) {
               lines.push([
                 {
-                  text: `  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · o opens all`,
+                  text: `${indent}  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · o opens all`,
                   style: muted,
                 },
               ]);
             }
-          }
-          lines.push([]);
-          return lines;
+          });
+          return { lines, spin };
         };
         break;
       }
       case "work-toggle":
-        source = `w\u0000${entry.summary}\u0000${entry.hiddenCount}`;
-        layout = () => [[{ text: truncate(`▸ ${entry.summary}`, columns), style: muted }], []];
+        source = `w\u0000${entry.summary}\u0000${entry.hiddenCount}\u0000${entry.live}`;
+        layout = () => ({
+          lines: [stepRow(STEP_INDENT, "▸", muted, shortPaths(entry.summary))],
+          spin: entry.live ? 0 : -1,
+        });
         break;
       case "run-fold":
-        source = `r\u0000${entry.label}\u0000${entry.workingSince ?? ""}`;
-        layout = () => [
-          [
-            {
-              text: truncate(
-                entry.workingSince
-                  ? `◌ Working · ${elapsed(entry.workingSince, now)}`
-                  : `▸ ${entry.label}`,
-                columns,
-              ),
-              style: muted,
-            },
-          ],
-          [],
-        ];
-        if (entry.workingSince) return layout();
+        if (entry.workingSince) {
+          return {
+            lines: [
+              stepRow(STEP_INDENT, "·", muted, `Working · ${elapsed(entry.workingSince, now)}`),
+            ],
+            spin: 0,
+          };
+        }
+        source = `r\u0000${entry.label}`;
+        layout = () => ({ lines: [stepRow(STEP_INDENT, "▸", muted, entry.label)], spin: -1 });
         break;
       case "thinking":
-        return [
-          [
-            {
-              text: `◌ ${entry.providerStartingLabel ?? entry.label ?? "Thinking"} · ${elapsed(entry.createdAt, now)}`,
-              style: style(frame.theme.primary),
-            },
+        return {
+          lines: [
+            stepRow(
+              STEP_INDENT,
+              "·",
+              muted,
+              `${entry.providerStartingLabel ?? entry.label ?? "Thinking"} · ${elapsed(entry.createdAt, now)}`,
+            ),
           ],
-          [],
-        ];
+          spin: 0,
+        };
       default:
         source = entry.type;
-        layout = () => [
-          [{ text: `▣ ${entry.type.replace("-", " ")} (open it in the app)`, style: muted }],
-          [],
-        ];
+        layout = () => ({
+          lines: [
+            stepRow(
+              STEP_INDENT,
+              "▣",
+              muted,
+              `${entry.type.replace("-", " ")} · open it in the app`,
+            ),
+          ],
+          spin: -1,
+        });
     }
     const key = `${entry.id}\u0000${columns}`;
     const cached = cache.get(key);
-    if (cached && cached.source === source) return cached.lines;
-    const lines = layout();
-    cache.set(key, { source, lines });
-    return lines;
+    if (cached && cached.source === source) return cached;
+    const laid = { source, ...layout() };
+    cache.set(key, laid);
+    return laid;
   }
 
   return {
@@ -262,16 +316,59 @@ export function createFeedRenderer() {
       columns: number,
       expanded: ReadonlySet<string>,
       now: number,
+      /** The open run, for a last row that says it goes on or waits for you. */
+      run: { readonly since: string; readonly waiting: boolean } | null = null,
     ): FeedLayout {
       const lines: Line[] = [];
       const starts: number[] = [];
+      const ends: number[] = [];
+      const turning = frame.styles.style(frame.theme.primary);
+      const glyph = `${spinner(now)} `;
+      let previous: Kind | null = null;
+      let lastSpins = false;
       for (const entry of entries) {
+        const kind = kindOf(entry);
+        if (gapBetween(previous, kind) > 0) lines.push([]);
+        previous = kind;
         starts.push(lines.length);
-        for (const line of entryLines(frame, entry, columns, expanded.has(entry.id), now)) {
-          lines.push(line);
+        const { lines: laid, spin } = entryLines(
+          frame,
+          entry,
+          columns,
+          expanded.has(entry.id),
+          now,
+        );
+        lastSpins = spin >= 0;
+        for (let index = 0; index < laid.length; index++) {
+          const line = laid[index]!;
+          lines.push(
+            index === spin ? [line[0]!, { text: glyph, style: turning }, ...line.slice(2)] : line,
+          );
         }
+        ends.push(lines.length);
       }
-      return { lines, starts };
+      if (run !== null) {
+        if (gapBetween(previous, "step") > 0) lines.push([]);
+        const muted = frame.styles.style(frame.theme.muted);
+        // Waiting on an answer is not work: no spinner, and nothing to redraw for.
+        lines.push(
+          run.waiting
+            ? [
+                { text: STEP_INDENT, style: muted },
+                { text: "? ", style: frame.styles.style(frame.theme.warning) },
+                { text: "Waiting for your answer", style: muted },
+              ]
+            : [
+                { text: STEP_INDENT, style: muted },
+                // One spinner is enough: a live step right above already turns.
+                lastSpins ? { text: "· ", style: muted } : { text: glyph, style: turning },
+                { text: `Working · ${elapsed(run.since, now)}`, style: muted },
+              ],
+        );
+      }
+      // Room between the last line and the composer.
+      lines.push([]);
+      return { lines, starts, ends };
     },
   };
 }
