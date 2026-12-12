@@ -15,6 +15,7 @@ Threads you start while the server is away are kept and sent once it is back. A 
 - **Ctrl+Space** is the leader key: press it, then the letter shown at the bottom of the screen (for example `m` for the model, `r` for the permission mode, `c` for a new thread). Outside the message box, **Space** works too.
 - **Ctrl+P** opens the command palette, which lists every action, including **Settings…**.
 - **Tab** moves between the sidebar, the transcript, and the message box. **Esc** steps back out.
+- **Ctrl+H/J/K/L** move to the pane on the left, below, above, or on the right from anywhere, the message box included. In Tiles they carry on into the next tile. Ctrl+H and Ctrl+J need a terminal that tells them apart from Backspace and Enter: kitty, Ghostty, foot, WezTerm, or tmux with `extended-keys` on.
 - In the sidebar and transcript, `j`/`k` move, `Enter` opens or expands, and `i` goes to the message box.
 - In the transcript, `o` opens an entry in full, `y` copies it, `c` copies one of its code blocks, and **Ctrl+D**/**Ctrl+U** scroll half a page.
 - **Leader .** (or a right-click on a thread in the sidebar, or **Thread actions…** in the palette) opens the thread's menu: rename, regenerate the title, pin, settle, snooze, mark unread, group, copy its ID, branch, or path, archive, and delete. In the sidebar it acts on every thread marked with `x`.
@@ -50,9 +51,11 @@ Transcript and tile keys can be rebound too: their commands start with `tui.entr
 
 When the terminal is in the background, the app sends a desktop notification when a thread needs you or finishes. This needs a terminal that supports them, such as kitty, foot, WezTerm, Ghostty, or iTerm2.
 
-Inside tmux, add this to `tmux.conf` so notifications and focus changes reach the app:
+Inside tmux, add this to `tmux.conf` so notifications, focus changes, and Ctrl+H/J reach the app:
 
 ```
 set -g focus-events on
 set -g allow-passthrough on
+set -g extended-keys on
+set -g extended-keys-format csi-u
 ```

@@ -30,7 +30,11 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "ctrl+space", command: "leader", when: "tui" },
   { key: "space", command: "leader", when: "tui && !composerFocus" },
   { key: "ctrl+p", command: "commandPalette.toggle", when: "tui" },
-  { key: "ctrl+k", command: "commandPalette.toggle", when: "tui" },
+  // Between panes from anywhere, the composer included, as vim's window keys do.
+  { key: "ctrl+h", command: "tui.focus.left", when: "tui" },
+  { key: "ctrl+j", command: "tui.focus.down", when: "tui" },
+  { key: "ctrl+k", command: "tui.focus.up", when: "tui" },
+  { key: "ctrl+l", command: "tui.focus.right", when: "tui" },
   { key: "ctrl+x", command: "thread.stop", when: "tui" },
   { key: ["leader", "a"], command: "tui.requests.focus", when: "tui" },
   { key: ["leader", "c"], command: "chat.new", when: "tui" },

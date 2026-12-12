@@ -5,6 +5,10 @@ import type { TerminalInput } from "tui";
 
 const FOCUS_ON = "\x1b[?1004h";
 const FOCUS_OFF = "\x1b[?1004l";
+// xterm's modifyOtherKeys: tmux sends Ctrl+H and Ctrl+J as keys of their own only when asked this
+// way (tui asks with the kitty protocol, which tmux ignores). tui reads both forms of reply.
+const KEYS_ON = "\x1b[>4;2m";
+const KEYS_OFF = "\x1b[>4m";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 
@@ -55,17 +59,24 @@ export function createNotifier(env: NodeJS.ProcessEnv = process.env) {
     resume: () => stdin.resume(),
     pause: () => stdin.pause(),
   };
+  // A crash or a signal skips `stop`: the shell after it must not get these modes.
+  const reset = () => {
+    if (stdout.isTTY) NodeFS.writeSync(stdout.fd, FOCUS_OFF + KEYS_OFF);
+  };
   return {
     input,
-    /** Asks for focus reports; call once the app owns the terminal. */
+    /** Asks for focus reports and distinct Ctrl keys; call once the app owns the terminal. */
     start() {
       stdin.removeListener("data", watch);
       stdin.on("data", watch);
-      if (stdout.isTTY) stdout.write(FOCUS_ON);
+      process.removeListener("exit", reset);
+      process.on("exit", reset);
+      if (stdout.isTTY) stdout.write(FOCUS_ON + KEYS_ON);
     },
     stop() {
       stdin.removeListener("data", watch);
-      if (stdout.isTTY) stdout.write(FOCUS_OFF);
+      process.removeListener("exit", reset);
+      reset();
     },
     get focused() {
       return focused;

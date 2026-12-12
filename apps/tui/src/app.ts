@@ -1448,6 +1448,10 @@ export function mountApp<A extends AppHandle>(
     "tui.draftSettings": projectPicker,
     "tui.settings": settingsPicker,
     "tui.threadMenu": threadMenu,
+    "tui.focus.left": () => focusToward("left"),
+    "tui.focus.down": () => focusToward("down"),
+    "tui.focus.up": () => focusToward("up"),
+    "tui.focus.right": () => focusToward("right"),
     "thread.regenerateTitle": () => {
       const thread = targets()[0];
       if (thread) void regenerateTitle(thread);
@@ -2286,17 +2290,54 @@ export function mountApp<A extends AppHandle>(
     return true;
   }
 
+  /**
+   * Moves the focus to the pane on that side: the sidebar, transcript, request card, composer
+   * and subagent pane as they sit on screen. In Tiles, past the open tile's edge is the next tile.
+   */
+  function focusToward(direction: "left" | "right" | "up" | "down") {
+    const first = (...ids: string[]) => ids.some((id) => app!.focus(id));
+    const tiles = settings.layout === "tiles" && !ui.zoomed;
+    const tile = (across: -1 | 0 | 1, down: -1 | 0 | 1, land: string) => {
+      if (tiles && moveTile(across, down)) focus(land);
+    };
+    const inCard = isFocused(CARD_ID) || isFocused(OTHER_ID);
+    const inMain = isFocused("transcript") || isFocused("composer") || inCard;
+    const here = isFocused("transcript") ? "transcript" : "composer";
+    switch (direction) {
+      case "left":
+        if (isFocused(SIDE_ID)) first("transcript");
+        else if (inMain && !first("sidebar")) tile(-1, 0, here);
+        return;
+      case "right":
+        if (isFocused("sidebar")) first("composer", "transcript");
+        else if (inMain && !first(SIDE_ID)) tile(1, 0, here);
+        return;
+      case "up":
+        if (isFocused("composer")) first(CARD_ID, "transcript");
+        else if (inCard) first("transcript");
+        else if (isFocused("transcript")) tile(0, -1, "composer");
+        return;
+      case "down":
+        if (isFocused("transcript")) first(CARD_ID, "composer");
+        else if (inCard) first("composer");
+        else if (isFocused("composer")) tile(0, 1, "transcript");
+        return;
+    }
+  }
+
   /** The tile beside the open one in the 2×2 grid. */
-  function moveTile(across: -1 | 0 | 1, down: -1 | 0 | 1) {
+  /** False when there's no tile that way. */
+  function moveTile(across: -1 | 0 | 1, down: -1 | 0 | 1): boolean {
     const open = openThread();
-    if (settings.layout !== "tiles" || ui.zoomed || !open) return;
+    if (settings.layout !== "tiles" || ui.zoomed || !open) return false;
     const list = tileThreads();
     const at = list.indexOf(open);
-    if (at < 0) return;
+    if (at < 0) return false;
     const column = (at % 2) + across;
-    if (column < 0 || column > 1) return;
+    if (column < 0 || column > 1) return false;
     const target = list[at + across + down * 2];
     if (target) show(target);
+    return target !== undefined;
   }
 
   function closeTile() {
@@ -2905,6 +2946,7 @@ export function mountApp<A extends AppHandle>(
             ["enter", "send"],
             ["shift+enter", "new line"],
             ["esc", settings.vim ? "normal" : "transcript"],
+            ["ctrl+hjkl", "panes"],
             ["ctrl+space", "leader"],
             ["ctrl+p", "palette"],
           ]
