@@ -233,6 +233,8 @@ const ENTRY_COMMANDS = [
   "tui.transcript.halfPageUp",
   "tui.transcript.pageDown",
   "tui.transcript.pageUp",
+  "tui.transcript.lineDown",
+  "tui.transcript.lineUp",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const LAYOUT_LABELS = {
@@ -2186,6 +2188,10 @@ export function mountApp<A extends AppHandle>(
         return scrollTranscript(feedKey, view, view.rows - 1);
       case "tui.transcript.pageUp":
         return scrollTranscript(feedKey, view, -(view.rows - 1));
+      case "tui.transcript.lineDown":
+        return scrollTranscript(feedKey, view, 1);
+      case "tui.transcript.lineUp":
+        return scrollTranscript(feedKey, view, -1);
       case "tui.entry.toggle":
         if (entry?.type === "run-fold") {
           if (!entry.workingSince) ui.expandedRuns = toggled(ui.expandedRuns, entry.runId);

@@ -165,6 +165,8 @@ const TUI_KEYBINDING_COMMANDS = [
   "tui.transcript.halfPageUp",
   "tui.transcript.pageDown",
   "tui.transcript.pageUp",
+  "tui.transcript.lineDown",
+  "tui.transcript.lineUp",
   "tui.tile.left",
   "tui.tile.right",
   "tui.tile.up",

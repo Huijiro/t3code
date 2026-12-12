@@ -64,6 +64,8 @@ export const TUI_DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   entry("ctrl+u", "tui.transcript.halfPageUp"),
   entry("pagedown", "tui.transcript.pageDown"),
   entry("pageup", "tui.transcript.pageUp"),
+  ...(["ctrl+e", "shift+down"] as const).map((key) => entry(key, "tui.transcript.lineDown")),
+  ...(["ctrl+y", "shift+up"] as const).map((key) => entry(key, "tui.transcript.lineUp")),
   { key: "alt+up", command: "tui.thread.moveUp", when: "tui && sidebarFocus" },
   { key: "alt+down", command: "tui.thread.moveDown", when: "tui && sidebarFocus" },
   { key: "s", command: "thread.settle", when: "tui && sidebarFocus" },
