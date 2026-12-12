@@ -142,6 +142,11 @@ function rememberedLocal(): LocalEnvironment | null {
   }
 }
 
+/** Whether the environment is the server `t3 tui` runs beside, on this machine. */
+export function isLocalEnvironment(environmentId: string | null): boolean {
+  return environmentId !== null && rememberedLocal()?.environmentId === environmentId;
+}
+
 function localRegistrationOf(local: LocalEnvironment, token: string) {
   return new BearerConnectionRegistration({
     target: new BearerConnectionTarget({

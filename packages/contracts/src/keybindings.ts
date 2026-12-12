@@ -134,8 +134,25 @@ export const SCRIPT_RUN_COMMAND_PATTERN = Schema.TemplateLiteral([
   Schema.Literal(".run"),
 ]);
 
+/**
+ * Actions only the terminal client has, bound with `when: "tui"`. Apart from the static list, so
+ * web's keybinding settings don't offer commands it can't run.
+ */
+const TUI_KEYBINDING_COMMANDS = [
+  "tui.requests.focus",
+  "tui.runMode",
+  "tui.plan",
+  "tui.group",
+  "tui.snooze",
+  "tui.wake",
+  "tui.nextNeedsYou",
+  "tui.draftSettings",
+  "tui.settings",
+] as const;
+
 export const KeybindingCommand = Schema.Union([
   Schema.Literals(STATIC_KEYBINDING_COMMANDS),
+  Schema.Literals(TUI_KEYBINDING_COMMANDS),
   SCRIPT_RUN_COMMAND_PATTERN,
 ]);
 export type KeybindingCommand = typeof KeybindingCommand.Type;

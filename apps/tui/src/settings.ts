@@ -1,8 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- settings are read synchronously before the first frame
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-
-import { stateDir } from "./storage.ts";
+import { stateFile } from "./files.ts";
 
 export interface TuiSettings {
   /** Nerd Font glyphs need a patched font; `plain` uses ordinary characters. */
@@ -15,11 +11,11 @@ export interface TuiSettings {
 const DEFAULTS: TuiSettings = { icons: "nerd", mouse: true, notifications: true };
 
 /** The TUI's own settings, in the state folder; anything unreadable falls back to the defaults. */
+const file = stateFile("settings.json");
+
 export function readSettings(): TuiSettings {
   try {
-    const raw = JSON.parse(
-      NodeFS.readFileSync(NodePath.join(stateDir, "settings.json"), "utf8"),
-    ) as Partial<Record<keyof TuiSettings, unknown>>;
+    const raw = JSON.parse(file.read() ?? "{}") as Partial<Record<keyof TuiSettings, unknown>>;
     return {
       icons: raw.icons === "plain" ? "plain" : DEFAULTS.icons,
       mouse: raw.mouse === false ? false : DEFAULTS.mouse,
@@ -28,4 +24,15 @@ export function readSettings(): TuiSettings {
   } catch {
     return DEFAULTS;
   }
+}
+
+/** Keeps keys this version doesn't know, so an older TUI never drops a newer one's settings. */
+export function writeSettings(settings: TuiSettings) {
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = JSON.parse(file.read() ?? "{}") as Record<string, unknown>;
+  } catch {
+    // Unreadable: rewritten whole.
+  }
+  file.write(`${JSON.stringify({ ...raw, ...settings }, null, 2)}\n`);
 }

@@ -1,0 +1,68 @@
+import {
+  compileResolvedKeybindingsConfig,
+  DEFAULT_RESOLVED_KEYBINDINGS,
+} from "@t3tools/shared/keybindings";
+import type { Key } from "tui";
+import { describe, expect, it } from "vite-plus/test";
+
+import { createKeymap, type KeyOutcome } from "./keymap.ts";
+
+const key = (text: string, modifiers: Partial<Pick<Key, "ctrl" | "alt" | "shift">> = {}): Key => ({
+  name: "char",
+  text,
+  base: text === " " ? "space" : text.toLowerCase(),
+  event: "press",
+  ctrl: false,
+  alt: false,
+  shift: false,
+  alone: false,
+  ...modifiers,
+});
+
+const composer = { composerFocus: true, transcriptFocus: false, sidebarFocus: false };
+const sidebar = { composerFocus: false, transcriptFocus: false, sidebarFocus: true };
+
+/** Presses keys in order and returns the last outcome. */
+function press(keymap: ReturnType<typeof createKeymap>, context: typeof composer, keys: Key[]) {
+  let outcome: KeyOutcome = { kind: "none" };
+  let pressed = 0;
+  for (const next of keys) {
+    outcome =
+      outcome.kind === "armed"
+        ? keymap.continue(next, outcome.candidates, pressed)
+        : keymap.press(next, context);
+    pressed = outcome.kind === "armed" ? pressed + 1 : 0;
+  }
+  return outcome;
+}
+
+describe("keymap", () => {
+  it("space leads outside the composer and types inside it; ctrl+space leads everywhere", () => {
+    const keymap = createKeymap(null);
+    expect(press(keymap, sidebar, [key(" "), key("s")])).toEqual({
+      kind: "run",
+      command: "thread.settle",
+    });
+    expect(press(keymap, composer, [key(" ")])).toEqual({ kind: "none" });
+    expect(press(keymap, composer, [key(" ", { ctrl: true }), key("s")])).toEqual({
+      kind: "run",
+      command: "thread.settle",
+    });
+  });
+
+  it("rules in keybindings.json that name tui win; web's own defaults never apply", () => {
+    const server = [
+      ...DEFAULT_RESOLVED_KEYBINDINGS,
+      ...compileResolvedKeybindingsConfig([
+        { key: "ctrl+g", command: "leader", when: "tui" },
+        { key: ["leader", "s"], command: "thread.pin", when: "tui" },
+      ]),
+    ];
+    const keymap = createKeymap(server);
+    expect(press(keymap, composer, [key("g", { ctrl: true }), key("s")])).toEqual({
+      kind: "run",
+      command: "thread.pin",
+    });
+    expect(press(keymap, composer, [key("b", { ctrl: true })])).toEqual({ kind: "none" });
+  });
+});

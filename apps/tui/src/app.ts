@@ -24,6 +24,7 @@ import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settl
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type EnvironmentId,
+  type KeybindingCommand,
   MessageId,
   type ModelSelection,
   type ProjectId,
@@ -64,12 +65,20 @@ import { type Marker, markerGlyph } from "./icons.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createThreadOutbox, queuedKey, type QueuedThread } from "./outbox.ts";
 import { createNotifier, type Notifier } from "./notify.ts";
+import {
+  type Candidate,
+  createKeymap,
+  type KeyContext,
+  type KeyOutcome,
+  sequenceHints,
+} from "./keymap.ts";
 import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
 import { drawPager, openPager, type Pager, pagerKeys } from "./pager.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
-import { readSettings } from "./settings.ts";
+import { isLocalEnvironment } from "./runtime.ts";
+import { readSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
   connectionSummaryAtom,
@@ -175,28 +184,12 @@ interface TranscriptView {
   readonly starts: ReadonlyArray<number>;
 }
 
-const LEADER_HINTS: ReadonlyArray<Hint> = [
-  ["a", "answer"],
-  ["c", "new"],
-  ["m", "model"],
-  ["r", "run mode"],
-  ["t", "plan"],
-  ["g", "group"],
-  ["s", "settle"],
-  ["z", "snooze"],
-  ["w", "wake"],
-  ["p", "pin"],
-  ["n", "next"],
-  ["u", "undo"],
-  ["esc", "cancel"],
-];
-
 export function mountApp<A extends AppHandle>(
   options: AppOptions,
   registry: AtomRegistry.AtomRegistry,
   run: (options: TuiAppOptions) => A,
 ) {
-  const settings = readSettings();
+  let settings = readSettings();
   let redraw = () => {};
   const atoms = createAtomView(registry, () => redraw());
   const feeds = createFeedRenderer();
@@ -217,7 +210,8 @@ export function mountApp<A extends AppHandle>(
     /** Transcripts focused last frame: leaving one goes back to following its newest output. */
     transcriptFocus: new Set<string>(),
     expanded: new Set<string>(),
-    leader: false,
+    /** A key sequence under way, such as the leader and what follows it. */
+    sequence: null as { candidates: ReadonlyArray<Candidate>; pressed: number } | null,
     notice: "",
     picker: null as Picker | null,
     undo: null as { label: string; at: number; run: () => Promise<unknown> } | null,
@@ -1129,6 +1123,8 @@ export function mountApp<A extends AppHandle>(
       { value: "pin", label: "Pin or unpin", group: "Actions", run: () => void pin() },
       { value: "group", label: "Group…", group: "Actions", run: groupMenu },
       { value: "project", label: "Draft project…", group: "Actions", run: projectPicker },
+      { value: "settings", label: "Settings…", group: "Actions", run: settingsPicker },
+      { value: "keys", label: "Edit keybindings", group: "Actions", run: editKeybindings },
       { value: "quit", label: "Quit", group: "Actions", run: () => app!.exit(0) },
     ];
     const threadItems = order.map((thread) => ({
@@ -1143,37 +1139,126 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
-  function leaderKey(key: Key) {
-    ui.leader = false;
-    if (matchesShortcut(key, "escape")) return;
-    if (matchesShortcut(key, "enter")) {
-      const message = (ui.composer.get(DRAFT_KEY) ?? "").trim();
-      if (ui.open?.kind === "draft" && message) void sendDraft(message, true);
-      else notice("Leader enter sends a new thread and opens a fresh draft.");
+  /** The TUI's own settings, changed in place; picking one toggles or cycles it. */
+  function settingsPicker() {
+    const on = (value: boolean) => (value ? "on" : "off");
+    ui.picker = openPicker(
+      "Settings",
+      [
+        {
+          value: "icons",
+          label: "Icons",
+          detail: settings.icons === "nerd" ? "Nerd Font" : "plain characters",
+        },
+        { value: "mouse", label: "Mouse", detail: `${on(settings.mouse)} · from the next launch` },
+        {
+          value: "notifications",
+          label: "Desktop notifications",
+          detail: on(settings.notifications),
+        },
+      ],
+      (value) => {
+        if (value === "icons")
+          settings = { ...settings, icons: settings.icons === "nerd" ? "plain" : "nerd" };
+        if (value === "mouse") settings = { ...settings, mouse: !settings.mouse };
+        if (value === "notifications")
+          settings = { ...settings, notifications: !settings.notifications };
+        writeSettings(settings);
+        settingsPicker();
+      },
+      undefined,
+    );
+  }
+
+  /**
+   * `keybindings.json` lives with the server, so it follows you to every client. The TUI can't
+   * hand the terminal to an editor, so it copies the path; a remote one is edited in web.
+   */
+  function editKeybindings() {
+    const thread = openThread();
+    const environmentId = thread?.environmentId ?? [...connectedEnvironments][0] ?? null;
+    const path = config(environmentId)?.keybindingsConfigPath;
+    if (!path) {
+      notice("Connect to a server first: its keybindings.json holds your bindings.");
       return;
     }
-    const ch = key.name === "char" ? key.text : "";
-    const actions: Record<string, () => void> = {
-      a: () => {
-        if (pending.length > 0) app!.focus(CARD_ID);
-        else notice("Nothing is waiting on this thread.");
-      },
-      c: () => beginDraft(ui.draft),
-      g: groupMenu,
-      m: modelPicker,
-      n: nextNeedingYou,
-      o: projectPicker,
-      p: () => void pin(),
-      r: runModePicker,
-      s: () => void settle(),
-      t: togglePlan,
-      u: () => void undo(),
-      w: () => void wake(),
-      z: snooze,
+    if (isLocalEnvironment(environmentId)) {
+      app!.frame.copy(path);
+      notice(`Copied ${path} · TUI rules need "when": "tui"`);
+    } else {
+      notice("That server is remote: edit its keybindings in web, under Settings → Keybindings.");
+    }
+  }
+
+  function sendAndNewDraft() {
+    const message = (ui.composer.get(DRAFT_KEY) ?? "").trim();
+    if (ui.open?.kind === "draft" && message) void sendDraft(message, true);
+    else notice("Leader enter sends a new thread and opens a fresh draft.");
+  }
+
+  const commands: Partial<Record<KeybindingCommand, () => void>> = {
+    "commandPalette.toggle": palette,
+    "thread.stop": () => void interrupt(),
+    "tui.requests.focus": () => {
+      if (pending.length > 0) app!.focus(CARD_ID);
+      else notice("Nothing is waiting on this thread.");
+    },
+    "chat.new": () => beginDraft(ui.draft),
+    "composer.sendAndNewThread": sendAndNewDraft,
+    "modelPicker.toggle": modelPicker,
+    "tui.runMode": runModePicker,
+    "tui.plan": togglePlan,
+    "tui.group": groupMenu,
+    "thread.settle": () => void settle(),
+    "tui.snooze": snooze,
+    "tui.wake": () => void wake(),
+    "thread.pin": () => void pin(),
+    "tui.nextNeedsYou": nextNeedingYou,
+    "thread.undo": () => void undo(),
+    "tui.draftSettings": projectPicker,
+    "tui.settings": settingsPicker,
+  };
+
+  function runCommand(command: KeybindingCommand) {
+    const run = commands[command];
+    if (run) run();
+    else notice(`${command} isn't in the terminal app.`);
+  }
+
+  /** The bindings for the environment in view; rebuilt only when its `keybindings.json` changes. */
+  let keymapFor: { source: unknown; keymap: ReturnType<typeof createKeymap> } | null = null;
+  function keymap() {
+    const thread = openThread();
+    const environmentId =
+      thread?.environmentId ?? ui.draft?.environmentId ?? [...connectedEnvironments][0] ?? null;
+    const source = config(environmentId)?.keybindings ?? null;
+    if (keymapFor?.source !== source) keymapFor = { source, keymap: createKeymap(source) };
+    return keymapFor.keymap;
+  }
+
+  function keyContext(): KeyContext {
+    return {
+      // Any text field: space types there instead of starting the leader.
+      composerFocus: isFocused("composer") || isFocused(OTHER_ID),
+      transcriptFocus: isFocused("transcript") || isFocused(SIDE_ID),
+      sidebarFocus: isFocused("sidebar"),
     };
-    const action = actions[ch];
-    if (action) action();
-    else notice(`Leader ${ch || key.name} does nothing.`);
+  }
+
+  function applyKeyOutcome(outcome: KeyOutcome, pressed: number, key: Key): boolean {
+    switch (outcome.kind) {
+      case "run":
+        runCommand(outcome.command);
+        return true;
+      case "armed":
+        ui.sequence = { candidates: outcome.candidates, pressed };
+        return true;
+      case "cancelled":
+        notice(`Leader ${key.base} does nothing.`);
+        return true;
+      case "none":
+        return false;
+    }
   }
 
   /** Every key reaches this first, before the focused text field: app shortcuts win. */
@@ -1184,20 +1269,18 @@ export function mountApp<A extends AppHandle>(
   }
 
   function route(key: Key): boolean {
-    if (ui.leader) {
-      leaderKey(key);
-      return true;
+    const sequence = ui.sequence;
+    if (sequence) {
+      ui.sequence = null;
+      if (matchesShortcut(key, "escape")) return true;
+      return applyKeyOutcome(
+        keymap().continue(key, sequence.candidates, sequence.pressed),
+        sequence.pressed + 1,
+        key,
+      );
     }
     if (matchesShortcut(key, "ctrl+c")) {
       app!.exit(0);
-      return true;
-    }
-    if (matchesShortcut(key, "ctrl+space")) {
-      ui.leader = true;
-      return true;
-    }
-    if (matchesShortcut(key, "ctrl+p") || matchesShortcut(key, "ctrl+k")) {
-      palette();
       return true;
     }
     if (ui.pager) {
@@ -1212,10 +1295,7 @@ export function mountApp<A extends AppHandle>(
       });
       return true;
     }
-    if (matchesShortcut(key, "ctrl+x")) {
-      void interrupt();
-      return true;
-    }
+    if (applyKeyOutcome(keymap().press(key, keyContext()), 1, key)) return true;
     if (isFocused(OTHER_ID)) {
       if (matchesShortcut(key, "escape")) {
         app!.focus(CARD_ID);
@@ -1233,10 +1313,6 @@ export function mountApp<A extends AppHandle>(
         return true;
       }
       return false;
-    }
-    if (matchesShortcut(key, "space")) {
-      ui.leader = true;
-      return true;
     }
     return false;
   }
@@ -2070,7 +2146,11 @@ export function mountApp<A extends AppHandle>(
   function drawFooter(frame: Frame, rect: Rect) {
     const x = rect.x + 1;
     const columns = rect.columns - 2;
-    if (ui.leader) {
+    if (ui.sequence) {
+      const LEADER_HINTS: ReadonlyArray<Hint> = [
+        ...sequenceHints(ui.sequence.candidates, ui.sequence.pressed),
+        ["esc", "cancel"],
+      ];
       const badge = " LEADER ";
       text(frame, x, rect.y, badge, { ...frame.theme.primary, inverse: true });
       const room = columns - badge.length - 1;
