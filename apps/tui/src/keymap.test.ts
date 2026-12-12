@@ -58,6 +58,9 @@ describe("keymap", () => {
       kind: "run",
       command: "thread.settle",
     });
+    // Hints name the leader that works where the focus is.
+    expect(keymap.label("tui.draftSettings", sidebar)).toBe("space o");
+    expect(keymap.label("tui.draftSettings", composer)).toBe("ctrl+space o");
   });
 
   it("rules in keybindings.json that name tui win; web's own defaults never apply", () => {

@@ -233,7 +233,7 @@ export function createKeymap(server: ResolvedKeybindingsConfig | null) {
         sequences.push({ command: rule.command, steps });
       }
     }
-    return { applies, sequences };
+    return { applies, leaders, sequences };
   }
 
   return {
@@ -254,7 +254,8 @@ export function createKeymap(server: ResolvedKeybindingsConfig | null) {
     },
     /** The key a command is on where the focus is, for hints; null when it has none. */
     label(command: KeybindingCommand, context: KeyContext): string | null {
-      const chords = active(context).applies.filter(isKeybindingChordRule);
+      const { applies, leaders } = active(context);
+      const chords = applies.filter(isKeybindingChordRule);
       // A key a later rule gives another command isn't this one's any more.
       const on = chords.filter(
         (each, index) =>
@@ -269,7 +270,18 @@ export function createKeymap(server: ResolvedKeybindingsConfig | null) {
       );
       // The user's own binding, else the first default: j before ↓.
       const rule = on.findLast((each) => !DEFAULTS.includes(each)) ?? on[0];
-      return rule && isKeybindingChordRule(rule) ? shortcutLabel(rule.shortcut) : null;
+      if (rule && isKeybindingChordRule(rule)) return shortcutLabel(rule.shortcut);
+      // A sequence, with the last leader that works here (the user's, else space outside the composer).
+      const sequence = applies.findLast(
+        (each) => !isKeybindingChordRule(each) && each.command === command,
+      );
+      if (!sequence || isKeybindingChordRule(sequence)) return null;
+      const steps = sequence.sequence.map((step) =>
+        step === KEYBINDING_LEADER_STEP ? leaders.at(-1) : step,
+      );
+      return steps.every((step) => step !== undefined)
+        ? steps.map((step) => shortcutLabel(step!)).join(" ")
+        : null;
     },
     /** The next key of an armed sequence; `pressed` steps are already matched. */
     continue(key: Key, candidates: ReadonlyArray<Candidate>, pressed: number): KeyOutcome {

@@ -3093,11 +3093,22 @@ export function mountApp<A extends AppHandle>(
       .join(" · ");
     text(frame, x + 1, y, truncate(where, columns - 2), frame.theme.muted);
     y += 1;
+    // Spelled for where the focus is: Space types in the message box, so its leader is Ctrl+Space.
+    const context = keyContext();
+    const keyFor = (command: KeybindingCommand) => keymap().label(command, context);
+    const leaderHints = (
+      [
+        ["tui.draftSettings", "settings"],
+        ["modelPicker.toggle", "model"],
+        ["tui.runMode", "run mode"],
+      ] as const
+    ).flatMap(([command, label]) => {
+      const keys = keyFor(command);
+      return keys ? [[keys, label] as Hint] : [];
+    });
     drawHints(frame, x + 1, y, columns - 2, [
-      ["leader o", "settings"],
-      ["leader m", "model"],
-      ["leader r", "run mode"],
-      ["leader enter", "send, then another"],
+      isFocused("composer") ? ["enter", "send"] : ["i", "write a message"],
+      ...leaderHints,
     ]);
   }
 
