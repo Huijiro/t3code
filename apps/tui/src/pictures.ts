@@ -80,9 +80,9 @@ function decodePng(bytes: Uint8Array): Image {
 const tmuxPassthrough = (() => {
   if (!process.env.TMUX || !/^(truecolor|24bit)$/.test(process.env.COLORTERM ?? "")) return false;
   const pane = process.env.TMUX_PANE ? ["-t", process.env.TMUX_PANE] : [];
-  const ask = (...args: string[]) => {
+  const ask = (command: string, ...args: string[]) => {
     try {
-      return NodeChildProcess.execFileSync("tmux", [...args, ...pane], {
+      return NodeChildProcess.execFileSync("tmux", [command, ...pane, ...args], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 1000,
