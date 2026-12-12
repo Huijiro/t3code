@@ -281,6 +281,8 @@ export function mountApp<A extends AppHandle>(
     feedOffset: new Map<string, number>(),
     /** Transcripts scrolled by lines (ctrl+d/u, the wheel): the view stays put, not on the cursor. */
     freeScroll: new Set<string>(),
+    /** Scrolled by lines down to the end: stays there as output arrives, with nothing selected. */
+    pinned: new Set<string>(),
     /** Transcripts focused last frame: leaving one goes back to following its newest output. */
     transcriptFocus: new Set<string>(),
     expanded: new Set<string>(),
@@ -2217,6 +2219,7 @@ export function mountApp<A extends AppHandle>(
     const scrolled = ui.freeScroll.has(feedKey);
     const move = (to: number) => {
       ui.freeScroll.delete(feedKey);
+      ui.pinned.delete(feedKey);
       ui.feedCursor.set(feedKey, Math.max(0, Math.min(count - 1, to)));
     };
     const entry = shownEntries(registry.get(feedAtom(refOf(thread))))[cursor];
@@ -2508,7 +2511,8 @@ export function mountApp<A extends AppHandle>(
           const cursor = Math.min(ui.feedCursor.get(feedKey) ?? count - 1, count - 1);
           const start = layout.starts[cursor]! + shift;
           const end = layout.ends[cursor]! + shift;
-          const previous = ui.feedOffset.get(feedKey) ?? Math.max(0, lines.length - rect.rows);
+          const bottom = Math.max(0, lines.length - rect.rows);
+          const previous = ui.pinned.has(feedKey) ? bottom : (ui.feedOffset.get(feedKey) ?? bottom);
           offset = previous;
           // The newest entry brings the gap under it, as following the bottom shows it.
           const reach = cursor === count - 1 ? lines.length : end;
@@ -2592,6 +2596,7 @@ export function mountApp<A extends AppHandle>(
   function followLatest(feedKey: string) {
     ui.feedCursor.delete(feedKey);
     ui.freeScroll.delete(feedKey);
+    ui.pinned.delete(feedKey);
     ui.feedOffset.delete(feedKey);
   }
 
@@ -2599,12 +2604,9 @@ export function mountApp<A extends AppHandle>(
     const last = Math.max(0, view.lines - view.rows);
     const offset = Math.max(0, Math.min(last, (ui.feedOffset.get(feedKey) ?? last) + by));
     ui.feedOffset.set(feedKey, offset);
-    if (offset === last && by > 0) {
-      ui.freeScroll.delete(feedKey);
-      ui.feedCursor.delete(feedKey);
-      return;
-    }
     ui.freeScroll.add(feedKey);
+    if (offset === last) ui.pinned.add(feedKey);
+    else ui.pinned.delete(feedKey);
     // The first entry that starts on screen; else the one filling it.
     let entry = view.starts.findIndex((start) => start >= offset);
     if (entry < 0 || view.starts[entry]! >= offset + view.rows) {
