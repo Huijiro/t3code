@@ -5,7 +5,10 @@ import { createGitEnvironmentAtoms } from "@t3tools/client-runtime/state/git";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { createPullRequestEnvironmentAtoms } from "@t3tools/client-runtime/state/pull-requests";
 import { createReviewEnvironmentAtoms } from "@t3tools/client-runtime/state/review";
-import { createVcsEnvironmentAtoms } from "@t3tools/client-runtime/state/vcs";
+import {
+  createVcsActionManager,
+  createVcsEnvironmentAtoms,
+} from "@t3tools/client-runtime/state/vcs";
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
 import { createEnvironmentProjectAtoms } from "@t3tools/client-runtime/state/projects";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
@@ -41,6 +44,8 @@ import { connectionAtomRuntime } from "./runtime.ts";
 export const environmentCatalog = createEnvironmentCatalogAtoms(connectionAtomRuntime);
 /** A project's branches, for a new thread's worktree. */
 export const vcsEnvironment = createVcsEnvironmentAtoms(connectionAtomRuntime);
+/** Runs commit, push and pull request actions per checkout and tracks their progress. */
+export const vcsActionManager = createVcsActionManager(connectionAtomRuntime);
 /** Checks out a pull request's worktree for a thread started from it. */
 export const gitEnvironment = createGitEnvironmentAtoms(connectionAtomRuntime);
 export const pullRequestEnvironment = createPullRequestEnvironmentAtoms(connectionAtomRuntime);

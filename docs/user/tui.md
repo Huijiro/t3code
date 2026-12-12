@@ -42,6 +42,8 @@ The terminal app opens on its home screen, a message box for a new thread in the
 
 **r** on a turn goes back to before it, after asking whether to put the files back too or only the conversation. Every turn after it is removed as well, and there is no undo. If the message box is empty, the turn's message comes back to it so you can edit and send it again.
 
+**c** in the panel, or **Commit, push or pull request…** in the palette, lists what you can do with the thread's branch: commit, push, create or copy the link to its pull request, and pull when it's behind. The action that fits the branch comes first. A commit asks for a message; pick **Write one for me** to have one written from the changes. On the default branch it asks before pushing, and can move the work to a new branch first.
+
 When a subagent is open too, the two share the pane as tabs: **[** and **]** switch between them.
 
 ## Layouts

@@ -24,10 +24,21 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  buildMenuItems,
+  changeRequestTerminologyFor,
+  getGitActionDisabledReason,
+  requiresDefaultBranchConfirmation,
+  resolveDefaultBranchActionDialogCopy,
+  resolveQuickAction,
+  vcsActionErrorText,
+  vcsActionLabelText,
+} from "@t3tools/client-runtime/state/vcs";
 import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type EnvironmentId,
+  type GitStackedAction,
   type KeybindingCommand,
   type RunId,
   MessageId,
@@ -116,6 +127,7 @@ import {
   threadKey,
   type ThreadRef,
   threadShells,
+  vcsActionManager,
   vcsEnvironment,
 } from "./state.ts";
 
@@ -1762,6 +1774,17 @@ export function mountApp<A extends AppHandle>(
       { value: "group", label: "Group…", group: "Actions", run: groupMenu },
       { value: "thread", label: "Thread actions…", group: "Actions", run: threadMenu },
       { value: "draft", label: "Draft settings…", group: "Actions", run: draftSettingsMenu },
+      { value: "changes", label: "Show or hide changes", group: "Actions", run: toggleChanges },
+      {
+        value: "scm",
+        label: "Commit, push or pull request…",
+        group: "Actions",
+        run: () => {
+          const thread = openThread();
+          if (thread) sourceControlMenu(thread);
+          else notice("Open a thread first.");
+        },
+      },
       {
         value: "pr",
         label: "New thread from pull request…",
@@ -2945,11 +2968,190 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
+  /** Commit, push, pull and pull request actions for the thread's folder, as web's git menu offers them. */
+  function sourceControlMenu(thread: EnvironmentThreadShell) {
+    const { folder, status } = changesStatus(thread);
+    if (!folder) return notice("This thread has no folder.");
+    if (!status) return notice("Reading the status…");
+    if (!status.isRepo) return notice("Not a Git repository.");
+    const target = { environmentId: thread.environmentId, cwd: folder.cwd };
+    const busy = registry.get(vcsActionManager.stateAtom(target)).isRunning;
+    const hasOrigin = status.hasPrimaryRemote;
+    const quick = resolveQuickAction(status, busy, status.isDefaultRef, hasOrigin);
+    const quickValue =
+      quick.kind === "run_action" && quick.action
+        ? quick.action
+        : quick.kind === "run_pull"
+          ? "pull"
+          : quick.kind === "open_pr"
+            ? "view"
+            : null;
+    const items: PickerItem[] = [];
+    if (quickValue && !quick.disabled) {
+      items.push({ value: quickValue, label: quick.label, detail: "suggested" });
+    }
+    for (const item of buildMenuItems(status, busy, hasOrigin)) {
+      const value = item.kind === "open_pr" ? "view" : (item.dialogAction ?? item.id);
+      if (value === quickValue) continue;
+      const reason = getGitActionDisabledReason({
+        item,
+        gitStatus: status,
+        isBusy: busy,
+        hasOriginRemote: hasOrigin,
+      });
+      items.push({ value, label: item.label, ...(reason ? { unavailable: reason } : {}) });
+    }
+    if (status.behindCount > 0 && quickValue !== "pull") {
+      items.push({ value: "pull", label: "Pull" });
+    }
+    const title =
+      quick.disabled && quick.hint ? `Source control · ${quick.hint}` : "Source control";
+    ui.picker = openPicker(title, items, (value) => {
+      if (value === "view") {
+        const url = status.pr?.url;
+        if (!url) return;
+        app!.frame.copy(url);
+        notice(`Copied ${url}`);
+      } else if (value === "pull") void pullBranch(thread, target);
+      else beginGitAction(thread, target, status, value as GitStackedAction);
+    });
+  }
+
+  /** Asks for what an action still needs (a commit message, consent on the default branch), then runs it. */
+  function beginGitAction(
+    thread: EnvironmentThreadShell,
+    target: { readonly environmentId: EnvironmentId; readonly cwd: string },
+    status: VcsStatusResult,
+    action: GitStackedAction,
+  ) {
+    const includesCommit = action.startsWith("commit") && status.hasWorkingTreeChanges;
+    const confirm = (commitMessage: string | undefined) => {
+      if (!requiresDefaultBranchConfirmation(action, status.isDefaultRef) || action === "commit") {
+        return void runGitAction(thread, target, action, commitMessage, false);
+      }
+      const copy = resolveDefaultBranchActionDialogCopy({
+        action,
+        branchName: status.refName ?? "",
+        includesCommit,
+        terminology: changeRequestTerminologyFor(status),
+      });
+      ui.picker = openPicker(
+        copy.title,
+        [
+          { value: "continue", label: copy.continueLabel },
+          { value: "feature", label: "Create a feature branch and continue there" },
+          { value: "cancel", label: "Cancel" },
+        ],
+        (value) => {
+          if (value === "cancel") return;
+          void runGitAction(thread, target, action, commitMessage, value === "feature");
+        },
+        "cancel",
+      );
+    };
+    if (!includesCommit) return confirm(undefined);
+    ui.picker = openPicker(
+      "Commit message",
+      [{ value: "generate", label: "Write one for me", detail: "from the changes" }],
+      () => confirm(undefined),
+      undefined,
+      { create: { label: (text) => `Commit as "${text}"`, run: (text) => confirm(text) } },
+    );
+  }
+
+  async function runGitAction(
+    thread: EnvironmentThreadShell,
+    target: { readonly environmentId: EnvironmentId; readonly cwd: string },
+    action: GitStackedAction,
+    commitMessage: string | undefined,
+    featureBranch: boolean,
+  ) {
+    const result = await runAtomCommand(
+      registry,
+      vcsActionManager.runStackedAction(target),
+      {
+        actionId: randomHex(8),
+        action,
+        ...(commitMessage ? { commitMessage } : {}),
+        ...(featureBranch ? { featureBranch: true } : {}),
+        threadId: thread.id,
+      },
+      { reportFailure: false },
+    );
+    if (result._tag !== "Success") {
+      const error = vcsActionErrorText(registry.get(vcsActionManager.stateAtom(target)));
+      vcsActionManager.resetError(registry, target, "run_change_request");
+      return notice(error ?? "The source control action failed.");
+    }
+    const { branch, toast } = result.value;
+    if (branch.status === "created" && branch.name) {
+      await runAtomCommand(registry, threadEnvironment.updateMetadata, {
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id, branch: branch.name },
+      });
+    }
+    await refreshStatus(target);
+    const said = toast.description ? `${toast.title} ${toast.description}` : toast.title;
+    if (toast.cta.kind === "open_pr") {
+      app!.frame.copy(toast.cta.url);
+      notice(`${said} Link copied.`);
+    } else notice(said);
+  }
+
+  async function pullBranch(
+    thread: EnvironmentThreadShell,
+    target: { readonly environmentId: EnvironmentId; readonly cwd: string },
+  ) {
+    const result = await vcsActionManager.track(
+      registry,
+      target,
+      { operation: "pull", label: "Pulling" },
+      () =>
+        runAtomCommand(
+          registry,
+          vcsEnvironment.pull,
+          { environmentId: thread.environmentId, input: { cwd: target.cwd } },
+          { reportFailure: false },
+        ),
+    );
+    if (result._tag !== "Success") {
+      vcsActionManager.resetError(registry, target, "pull");
+      return notice("Couldn't pull.");
+    }
+    await refreshStatus(target);
+    notice(
+      result.value.status === "skipped_up_to_date"
+        ? "Already up to date."
+        : `Pulled the latest on ${result.value.refName}.`,
+    );
+  }
+
+  const refreshStatus = (target: { readonly environmentId: EnvironmentId; readonly cwd: string }) =>
+    runAtomCommand(
+      registry,
+      vcsEnvironment.refreshStatus,
+      { environmentId: target.environmentId, input: { cwd: target.cwd, omitResult: true } },
+      { reportFailure: false },
+    );
+
   /** The thread's changes: uncommitted, on its branch, or turn by turn. */
   function drawChanges(frame: Frame, rect: Rect, thread: EnvironmentThreadShell) {
     const { folder, status, state } = changesStatus(thread);
     const repo = status?.isRepo ? status : null;
     const { rows, summary, empty, base } = changeRows(thread, folder, repo);
+    const action = folder
+      ? atoms.get(
+          vcsActionManager.stateAtom({ environmentId: thread.environmentId, cwd: folder.cwd }),
+        )
+      : null;
+    const progress = action?.isRunning
+      ? (
+          vcsActionLabelText({
+            currentLabel: action.currentPhaseLabel ?? action.currentLabel,
+            hookName: action.hookName,
+          }) ?? "Working"
+        ).replace(/\.*$/, "…")
+      : null;
     ui.changesCursor = Math.max(0, Math.min(ui.changesCursor, rows.length - 1));
     const switchView = (step: 1 | -1) => {
       const at = CHANGE_VIEWS.findIndex(([view]) => view === ui.changesView);
@@ -2966,6 +3168,7 @@ export function mountApp<A extends AppHandle>(
       else if (ch === ">" || ch === "<") switchView(ch === ">" ? 1 : -1);
       else if (matchesShortcut(key, "enter") || ch === "o") row?.open();
       else if (ch === "r" && row?.kind === "turn" && row.turn) confirmRevert(thread, row.turn);
+      else if (ch === "c") sourceControlMenu(thread);
       else if (ch === "q") closeChanges();
       else if (ch === "h" || matchesShortcut(key, "left") || matchesShortcut(key, "escape"))
         focus("transcript");
@@ -3045,8 +3248,8 @@ export function mountApp<A extends AppHandle>(
         rect.y + 2,
         branch ? (folder?.label ?? "") : "",
         frame.theme.muted,
-        summary,
-        frame.theme.muted,
+        progress ?? summary,
+        progress ? frame.theme.primary : frame.theme.muted,
       );
       text(frame, rect.x, rect.y + 3, "─".repeat(rect.columns), frame.theme.muted);
       const message =
@@ -3955,6 +4158,7 @@ export function mountApp<A extends AppHandle>(
                             ["j/k", "files"],
                             ["enter", "diff"],
                           ]) as Hint[]),
+                      ["c", "commit/push"],
                       ["< >", "views"],
                       ["h", "thread"],
                       ["q", "close"],
