@@ -2184,6 +2184,8 @@ export function mountApp<A extends AppHandle>(
     options: {
       readonly held?: ModelSelection | undefined;
       readonly running?: boolean;
+      /** The run waits on an answer from you rather than working. */
+      readonly waiting?: boolean;
       /** The thread whose run started with settings to compare against. */
       readonly runKey?: string;
     } = {},
@@ -2245,7 +2247,13 @@ export function mountApp<A extends AppHandle>(
     let x = rect.x + 1;
     const end = rect.x + rect.columns;
     if (options.running) {
-      x = text(frame, x, rect.y, "working · ctrl+x stops", frame.theme.muted);
+      x = text(
+        frame,
+        x,
+        rect.y,
+        options.waiting ? "waiting for you · ctrl+x stops" : "working · ctrl+x stops",
+        frame.theme.muted,
+      );
       x = text(frame, x, rect.y, "   ", {});
     }
     segments.forEach(([label, style], index) => {
@@ -2350,7 +2358,7 @@ export function mountApp<A extends AppHandle>(
       thread.projectId,
       thread.runtimeMode,
       thread.interactionMode,
-      { held, running, runKey: key },
+      { held, running, waiting: marker === "needs", runKey: key },
     );
   }
 
