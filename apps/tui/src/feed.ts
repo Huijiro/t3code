@@ -34,6 +34,22 @@ const kindOf = (entry: ThreadFeedEntry): Kind => {
 const gapBetween = (previous: Kind | null, next: Kind) =>
   previous === null || (next === "step" && (previous === "step" || previous === "prose")) ? 0 : 1;
 
+/** A heading sits on what it heads: the blank Markdown leaves under one goes. */
+function tightenHeadings(frame: Frame, lines: Line[]): Line[] {
+  const plain = { bold: false, italic: false, strikethrough: false };
+  const heading = frame.styles.style({ ...plain, ...frame.theme.heading });
+  const top = frame.styles.style({ ...plain, ...frame.theme.heading, ...frame.theme.primary });
+  return lines.filter(
+    (line, index) =>
+      !(
+        line.length === 0 &&
+        index > 0 &&
+        lines[index - 1]!.every((span) => span.style === heading || span.style === top) &&
+        (index === 1 || lines[index - 2]!.length === 0)
+      ),
+  );
+}
+
 /** Secondary rows hang this far in from the prose. */
 const STEP_INDENT = "  ";
 
@@ -185,7 +201,7 @@ export function createFeedRenderer() {
                   columns,
                 );
                 while (lines.length > 0 && lines.at(-1)!.length === 0) lines.pop();
-                return { lines, spin: -1 };
+                return { lines: tightenHeadings(frame, lines), spin: -1 };
               };
         break;
       }
@@ -203,7 +219,7 @@ export function createFeedRenderer() {
             const many = activities.length > 1;
             const tail: Array<readonly [string, number]> = [];
             if (many) tail.push([` · ${activities.length} steps`, muted]);
-            if (failures > 0) tail.push([` · ${failures} failed`, failed]);
+            if (many && failures > 0) tail.push([` · ${failures} failed`, failed]);
             return {
               lines: [
                 stepRow(
