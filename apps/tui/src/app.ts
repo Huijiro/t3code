@@ -78,6 +78,8 @@ import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.t
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
+import { activeOrderKeyAt, activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
+import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import { readSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
 import {
@@ -1317,6 +1319,63 @@ export function mountApp<A extends AppHandle>(
     return false;
   }
 
+  /**
+   * Moves the highlighted thread one place in Pinned or Active, past a whole group as one block,
+   * or within its own group. It writes only the moved thread's order key, between its new
+   * neighbors', as web's drag does.
+   */
+  async function moveThread(direction: -1 | 1) {
+    const at = sidebarRows.findIndex((row) => row.key === ui.sidebarKey);
+    const row = sidebarRows[at];
+    if (row?.kind !== "thread" || (row.section !== "pinned" && row.section !== "active")) {
+      notice("Alt+↑/↓ moves threads in Pinned and Active.");
+      return;
+    }
+    const pinned = row.section === "pinned";
+    const orderKey = (thread: EnvironmentThreadShell) =>
+      pinned ? (thread.pinOrderKey ?? null) : activeThreadSortKey(thread);
+    // Blocks to step over: the group's members inside a group, else threads and whole groups.
+    const inGroup = row.depth > 0 && row.shell.group != null;
+    const blocks: EnvironmentThreadShell[][] = [];
+    for (let index = 0; index < sidebarRows.length; index++) {
+      const candidate = sidebarRows[index]!;
+      if (candidate.kind === "group") {
+        if (inGroup || !candidate.key.startsWith(`group:${row.section}:`)) continue;
+        blocks.push([...candidate.threads]);
+      } else if (candidate.kind === "thread" && candidate.section === row.section) {
+        const memberOf = candidate.shell.group?.id ?? null;
+        if (inGroup ? memberOf === row.shell.group!.id : candidate.depth === 0 && memberOf === null)
+          blocks.push([candidate.shell]);
+      }
+    }
+    const from = blocks.findIndex((block) => block.length === 1 && block[0] === row.shell);
+    const to = from + direction;
+    if (from === -1 || to < 0 || to >= blocks.length) return;
+    // Keys run top to bottom; the thread goes between the block it passes and the one beyond.
+    const above = direction < 0 ? blocks[to - 1] : blocks[to];
+    const below = direction < 0 ? blocks[to] : blocks[to + 1];
+    let lower = above ? orderKey(above[above.length - 1]!) : null;
+    const upper = below ? orderKey(below[0]!) : null;
+    if ((above && lower === null) || (below && upper === null)) {
+      notice("That thread can't move there yet: a neighbor has no order.");
+      return;
+    }
+    // As web does: room is left above the first Active thread for threads that come back.
+    if (!above && !pinned) {
+      const top = activeOrderKeyAt(Date.now());
+      if (upper === null || top < upper) lower = top;
+    }
+    const next = pinOrderKeyBetween(lower, upper);
+    if (next === null) {
+      notice("There's no room to move it there.");
+      return;
+    }
+    const result = pinned
+      ? await command(threadEnvironment.reorderPin, row.shell, { orderKey: next })
+      : await command(threadEnvironment.reorderActive, row.shell, { orderKey: next });
+    if (result._tag !== "Success") notice("Moving the thread failed.");
+  }
+
   function sidebarKeys(key: Key): boolean {
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : "";
     const at = Math.max(
@@ -1341,6 +1400,8 @@ export function mountApp<A extends AppHandle>(
       else if (row.kind === "queued") app!.focus("transcript");
       else if (ui.collapsed.has(row.key)) ui.collapsed.delete(row.key);
       else ui.collapsed.add(row.key);
+    } else if (matchesShortcut(key, "alt+up") || matchesShortcut(key, "alt+down")) {
+      void moveThread(matchesShortcut(key, "alt+up") ? -1 : 1);
     } else if (ch === "x") {
       const row = sidebarRows[at];
       if (row?.kind !== "thread") return false;
