@@ -31,6 +31,40 @@ export function entryCopyText(entry: ThreadFeedEntry): string {
   }
 }
 
+/** Whether `o` has more of the entry to show than the transcript does. */
+export const entryPages = (entry: ThreadFeedEntry) =>
+  entry.type === "message" || entry.type === "activity-group";
+
+/** An entry whole, for the pager: messages as Markdown, every step with all of its detail. */
+export function entryPagerLines(frame: Frame, entry: ThreadFeedEntry, columns: number): Line[] {
+  const style = frame.styles.style.bind(frame.styles);
+  const muted = style(frame.theme.muted);
+  if (entry.type === "message") {
+    return createMarkdown(frame.styles, frame.theme).lines(entry.message.text, columns);
+  }
+  if (entry.type !== "activity-group") {
+    return wrap(entryCopyText(entry), columns).map((line) => [{ text: line, style: muted }]);
+  }
+  const failed = style(frame.theme.destructive);
+  const added = style(frame.theme.success);
+  const lines: Line[] = [];
+  for (const activity of entry.activities) {
+    if (lines.length > 0) lines.push([]);
+    const summary = style(
+      activity.status === "failure" ? frame.theme.destructive : frame.theme.heading,
+    );
+    for (const line of wrap(activity.summary, columns))
+      lines.push([{ text: line, style: summary }]);
+    for (const raw of (activity.detail ?? "").split("\n")) {
+      if (activity.detail == null) break;
+      const tone = raw.startsWith("+") ? added : raw.startsWith("-") ? failed : muted;
+      for (const line of wrap(raw, columns)) lines.push([{ text: line, style: tone }]);
+      if (raw === "") lines.push([]);
+    }
+  }
+  return lines;
+}
+
 /** Whether Enter does something on the entry. */
 export const entryToggles = (entry: ThreadFeedEntry) =>
   entry.type === "activity-group" || entry.type === "work-toggle";
@@ -137,7 +171,7 @@ export function createFeedRenderer() {
             if (detailLines.length > INLINE_DETAIL_LINES) {
               lines.push([
                 {
-                  text: `  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · y copies`,
+                  text: `  … ${detailLines.length - INLINE_DETAIL_LINES} more lines · o opens all`,
                   style: muted,
                 },
               ]);

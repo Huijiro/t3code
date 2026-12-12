@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/crypto-random-uuid -- the terminal app's frame clock and ids live outside Effect
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   buildModelOptions,
@@ -51,12 +52,19 @@ import {
 } from "tui";
 
 import { createAtomView } from "./atomBridge.ts";
-import { createFeedRenderer, entryCopyText, entryToggles } from "./feed.ts";
+import {
+  createFeedRenderer,
+  entryCopyText,
+  entryPagerLines,
+  entryPages,
+  entryToggles,
+} from "./feed.ts";
 import { type Marker, markerGlyph } from "./icons.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createThreadOutbox, queuedKey, type QueuedThread } from "./outbox.ts";
 import { createNotifier, type Notifier } from "./notify.ts";
 import { drawHints, drawPanel, drawSpread, type Hint, surface } from "./look.ts";
+import { drawPager, openPager, type Pager, pagerKeys } from "./pager.ts";
 import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
@@ -190,6 +198,7 @@ export function mountApp<A extends AppHandle>(
     pairing: false,
     loadingOlder: new Set<string>(),
     markersBefore: null as Map<string, Marker | null> | null,
+    pager: null as Pager | null,
     composerFocused: false,
     noticeAt: 0,
   };
@@ -1132,6 +1141,18 @@ export function mountApp<A extends AppHandle>(
       palette();
       return true;
     }
+    if (ui.pager) {
+      pagerKeys(ui.pager, key, {
+        close: () => {
+          ui.pager = null;
+        },
+        copy: (copied) => {
+          app!.frame.copy(copied);
+          notice("Copied.");
+        },
+      });
+      return true;
+    }
     if (matchesShortcut(key, "ctrl+x")) {
       void interrupt();
       return true;
@@ -1222,6 +1243,12 @@ export function mountApp<A extends AppHandle>(
       if (!entry || !entryToggles(entry)) return false;
       if (ui.expanded.has(entry.id)) ui.expanded.delete(entry.id);
       else ui.expanded.add(entry.id);
+    } else if (ch === "o") {
+      const entry = entries[cursor];
+      if (!entry || !entryPages(entry)) return false;
+      ui.pager = openPager(pagerTitle(entry), entryCopyText(entry), (frame, columns) =>
+        entryPagerLines(frame, entry, columns),
+      );
     } else if (ch === "y") {
       const entry = entries[cursor];
       const copied = entry ? entryCopyText(entry) : "";
@@ -1235,6 +1262,15 @@ export function mountApp<A extends AppHandle>(
     else return false;
     redraw();
     return true;
+  }
+
+  function pagerTitle(entry: ThreadFeedEntry) {
+    if (entry.type === "message") return entry.message.role === "user" ? "Your message" : "Reply";
+    if (entry.type === "activity-group") {
+      const count = entry.activities.length;
+      return count > 1 ? `${count} steps` : (entry.activities[0]?.summary ?? "Step");
+    }
+    return "Entry";
   }
 
   function drawSidebar(frame: Frame, rect: Rect) {
@@ -1926,6 +1962,7 @@ export function mountApp<A extends AppHandle>(
               ? [
                   ["j/k", "entries"],
                   ["enter", "expand"],
+                  ["o", "open"],
                   ["y", "copy"],
                   ["ctrl+d/u", "page"],
                   ["h", "sidebar"],
@@ -2001,6 +2038,12 @@ export function mountApp<A extends AppHandle>(
         );
       }
       drawFooter(frame, footer);
+      // Over the layout rather than instead of it: the transcript keeps the focus underneath.
+      if (ui.pager) {
+        const rect = { ...body, rows: body.rows + 1 };
+        paint(frame, rect, {});
+        drawPager(frame, rect, ui.pager);
+      }
       if (ui.picker)
         drawPicker(frame, ui.picker, () => {
           ui.picker = null;
