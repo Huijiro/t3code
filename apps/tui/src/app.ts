@@ -81,6 +81,7 @@ import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
 import { isLocalEnvironment } from "./runtime.ts";
 import { activeOrderKeyAt, activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
+import { openInEditor } from "./editor.ts";
 import { createVim, normalKey, splitsEscape, type VimEditor } from "./vim.ts";
 import { readSettings, type TuiSettings, writeSettings } from "./settings.ts";
 import { buildSidebar, INITIALLY_COLLAPSED, type SidebarRow, threadMarker } from "./sidebar.ts";
@@ -1228,10 +1229,7 @@ export function mountApp<A extends AppHandle>(
     );
   }
 
-  /**
-   * `keybindings.json` lives with the server, so it follows you to every client. The TUI can't
-   * hand the terminal to an editor, so it copies the path; a remote one is edited in web.
-   */
+  /** `keybindings.json` lives with the server, so it follows you to every client; a remote one is edited in web. */
   function editKeybindings() {
     const thread = openThread();
     const environmentId = thread?.environmentId ?? [...connectedEnvironments][0] ?? null;
@@ -1241,8 +1239,13 @@ export function mountApp<A extends AppHandle>(
       return;
     }
     if (isLocalEnvironment(environmentId)) {
-      app!.frame.copy(path);
-      notice(`Copied ${path} · TUI rules need "when": "tui"`);
+      options.notifier?.stop();
+      const failed = openInEditor(path);
+      options.notifier?.start();
+      if (failed) {
+        app!.frame.copy(path);
+        notice(`${failed} Copied ${path} instead.`);
+      } else notice('Saved keybindings apply right away · TUI rules need "when": "tui"');
     } else {
       notice("That server is remote: edit its keybindings in web, under Settings → Keybindings.");
     }

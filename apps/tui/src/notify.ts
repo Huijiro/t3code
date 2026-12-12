@@ -55,11 +55,12 @@ export function createNotifier(env: NodeJS.ProcessEnv = process.env) {
     resume: () => stdin.resume(),
     pause: () => stdin.pause(),
   };
-  stdin.on("data", watch);
   return {
     input,
     /** Asks for focus reports; call once the app owns the terminal. */
     start() {
+      stdin.removeListener("data", watch);
+      stdin.on("data", watch);
       if (stdout.isTTY) stdout.write(FOCUS_ON);
     },
     stop() {

@@ -41,7 +41,7 @@ The terminal app reads the server's `keybindings.json` (see [Keybindings](./keyb
 { "key": "ctrl+n", "command": "chat.new", "when": "tui" }
 ```
 
-**Edit keybindings** in the palette copies the file's path.
+**Edit keybindings** in the palette opens the file in `$VISUAL` or `$EDITOR` when the server runs on this machine; saved changes apply right away.
 
 ## Notifications and tmux
 
