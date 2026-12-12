@@ -1,4 +1,5 @@
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
+import { isInsideMarkdownCode } from "@t3tools/shared/composerContextReferences";
 import { autolinkMarkdown, linkedLine, shortPaths } from "./links.ts";
 import { elapsed, spinner } from "./look.ts";
 import { createMarkdown, type Frame, type Line, surfaceOf, truncate, widthOf, wrap } from "tui";
@@ -31,8 +32,34 @@ export interface FeedBand {
 const isPng = (name: string) => /\.png$/i.test(name);
 const MOST_PICTURES = 4;
 
+const MARKDOWN_IMAGE = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g;
+/** By message text: a reply's images are looked for once, not on every frame. */
+const markdownPictures = new Map<string, ReadonlyArray<FeedPicture>>();
+
+/** PNGs a reply shows with `![alt](path)`, outside code. */
+function picturesInMarkdown(text: string): ReadonlyArray<FeedPicture> {
+  const known = markdownPictures.get(text);
+  if (known) return known;
+  const found: FeedPicture[] = [];
+  if (text.includes("![")) {
+    for (const match of text.matchAll(MARKDOWN_IMAGE)) {
+      const path = (match[1] ?? match[2])!;
+      if (isPng(path) && !/^https?:/i.test(path) && !isInsideMarkdownCode(text, match.index + 1))
+        found.push({ kind: "path", path });
+    }
+  }
+  if (markdownPictures.size > 500) markdownPictures.clear();
+  markdownPictures.set(text, found);
+  return found;
+}
+
 function picturesOf(entry: ThreadFeedEntry): ReadonlyArray<FeedPicture> {
   if (entry.type === "message") {
+    if (entry.message.role !== "user") {
+      return entry.message.streaming
+        ? []
+        : picturesInMarkdown(entry.message.text).slice(0, MOST_PICTURES);
+    }
     return entry.message.attachments
       .filter(
         (attachment) => attachment.type === "image" && /^image\/png$/i.test(attachment.mimeType),
