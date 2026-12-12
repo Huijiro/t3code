@@ -201,6 +201,8 @@ export function mountApp<A extends AppHandle>(
     loadingOlder: new Set<string>(),
     markersBefore: null as Map<string, Marker | null> | null,
     pager: null as Pager | null,
+    /** Each running thread's settings as its run started, to mark what changes for the next turn. */
+    runSettings: new Map<string, string[]>(),
     /** A subagent of the open thread, shown read-only beside it. */
     side: null as ThreadRef | null,
     composerFocused: false,
@@ -1602,7 +1604,12 @@ export function mountApp<A extends AppHandle>(
     projectId: ProjectId | null,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
-    options: { readonly held?: ModelSelection | undefined; readonly running?: boolean } = {},
+    options: {
+      readonly held?: ModelSelection | undefined;
+      readonly running?: boolean;
+      /** The thread whose run started with settings to compare against. */
+      readonly runKey?: string;
+    } = {},
   ) {
     const serverConfig = config(environmentId);
     const model = findModelOption(
@@ -1620,12 +1627,42 @@ export function mountApp<A extends AppHandle>(
           options.held,
         )
       : null;
+    // What the run started with; a setting changed since applies from the next turn.
+    const now = [
+      selection?.model ?? "",
+      typeof effort === "string" ? effort : "",
+      runtimeMode,
+      interactionMode,
+    ];
+    let started: string[] | undefined;
+    if (options.runKey !== undefined) {
+      if (!options.running) ui.runSettings.delete(options.runKey);
+      else if (!ui.runSettings.has(options.runKey)) ui.runSettings.set(options.runKey, now);
+      else started = ui.runSettings.get(options.runKey);
+    }
+    const next = (index: number, label: string) =>
+      started && started[index] !== now[index] ? `${label} (next turn)` : label;
+    const nextStyle = (index: number, style: StyleInput) =>
+      started && started[index] !== now[index] ? frame.theme.warning : style;
+    const planChanged = started !== undefined && started[3] !== now[3];
     const segments: Array<readonly [string, StyleInput]> = [
-      [model ? model.shortName : (selection?.model ?? "no model"), frame.theme.heading],
+      [
+        next(0, model ? model.shortName : (selection?.model ?? "no model")),
+        nextStyle(0, frame.theme.heading),
+      ],
       ...(model ? ([[model.providerLabel, frame.theme.muted]] as const) : []),
-      ...(typeof effort === "string" ? ([[effort, frame.theme.muted]] as const) : []),
-      [runtimeModeLabel(runtimeMode), frame.theme.muted],
-      ...(interactionMode === "plan" ? ([["Plan", frame.theme.info]] as const) : []),
+      ...(typeof effort === "string"
+        ? ([[next(1, effort), nextStyle(1, frame.theme.muted)]] as const)
+        : []),
+      [next(2, runtimeModeLabel(runtimeMode)), nextStyle(2, frame.theme.muted)],
+      ...(interactionMode === "plan" || planChanged
+        ? ([
+            [
+              next(3, interactionMode === "plan" ? "Plan" : "No plan"),
+              nextStyle(3, frame.theme.info),
+            ],
+          ] as const)
+        : []),
       ...(held ? ([[`→ ${held.shortName} next turn`, frame.theme.warning]] as const) : []),
     ];
     let x = rect.x + 1;
@@ -1728,7 +1765,7 @@ export function mountApp<A extends AppHandle>(
       thread.projectId,
       thread.runtimeMode,
       thread.interactionMode,
-      { held, running },
+      { held, running, runKey: key },
     );
   }
 
