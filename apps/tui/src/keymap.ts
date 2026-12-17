@@ -112,6 +112,8 @@ const HINT_LABELS: Partial<Record<KeybindingCommand, string | Msg>> = {
   "tui.settings": msg({ context: "key hint: open settings" })`settings`,
   "tui.threadMenu": msg({ context: "key hint: open the thread's menu" })`thread…`,
   "tui.changes": msg({ context: "key hint: show the code changes" })`changes`,
+  "tui.attach": msg({ context: "key hint: attach an image to the message" })`image`,
+  "tui.sideChats": msg({ context: "key hint: open the thread's side chats" })`side chats`,
   "tui.thread.archive": msg({ context: "key hint, verb: archive the thread" })`archive`,
   "commandPalette.toggle": msg({ context: "key hint: open the command palette" })`palette`,
   "thread.stop": msg({ context: "key hint, verb: interrupt the agent" })`interrupt`,

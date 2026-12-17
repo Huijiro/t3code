@@ -4449,7 +4449,18 @@ export function mountApp<A extends AppHandle>(
           focus("composer");
         }
         if (focused) {
-          composerEditor = root.api;
+          composerEditor = {
+            ...root.api,
+            after: () => root.state.value.get().slice(root.state.cursor),
+            cut: (length) => {
+              // The value is controlled: edits read it from props until the next draw, so a
+              // multi-key delete sees stale text. One replacement keeps it a single change.
+              const value = root.state.value.get();
+              const at = root.state.cursor;
+              root.api.setValue(value.slice(0, at) + value.slice(at + length));
+              root.state.cursor = at;
+            },
+          };
           composerPart = root;
         }
         text(frame, inner.x + 1, inner.y, normal ? "❮" : "❯", {

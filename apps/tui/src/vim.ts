@@ -9,6 +9,10 @@ export interface Vim {
 /** What the composer's text field does with a key, as its own Field would. */
 export interface VimEditor {
   edit(key: Key): boolean;
+  /** The text from the cursor to the end. */
+  after(): string;
+  /** Removes this many characters after the cursor, in one change. */
+  cut(length: number): void;
   submit(): void;
   clear(): void;
 }
@@ -81,6 +85,13 @@ export function normalKey(vim: Vim, key: Key, editor: VimEditor): boolean {
       editor.clear();
       return pending === "c" ? insert() : true;
     }
+    if (pending === "d" && char === "w") {
+      // The word and the blanks after it, as Vim's `dw`; `cw` and `de` stop at the word's end.
+      editor.cut(
+        /^([\p{L}\p{N}_]+|[^\p{L}\p{N}_\s]+)?[ \t]*/u.exec(editor.after())?.[0].length ?? 0,
+      );
+      return true;
+    }
     if (char === "w" || char === "e") {
       editor.edit(DELETE_WORD);
       return pending === "c" ? insert() : true;
@@ -122,10 +133,12 @@ export function normalKey(vim: Vim, key: Key, editor: VimEditor): boolean {
       editor.clear();
       return insert();
     case "C":
-    case "D":
-      // Word by word to the end of the line, where Alt+D stops.
-      for (let word = 0; word < ALL_ROWS && editor.edit(DELETE_WORD); word++);
+    case "D": {
+      const after = editor.after();
+      const lineEnd = after.indexOf("\n");
+      editor.cut(lineEnd === -1 ? after.length : lineEnd);
       return char === "C" ? insert() : true;
+    }
     case "G":
       for (let row = 0; row < ALL_ROWS && editor.edit(press("down")); row++);
       return true;
