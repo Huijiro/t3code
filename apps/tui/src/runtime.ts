@@ -118,7 +118,9 @@ type LocalSession = { readonly httpBaseUrl: string; readonly token: string };
 export const localServer: {
   session: LocalSession | null;
   waitForSession: (() => Promise<LocalSession>) | null;
-} = { session: null, waitForSession: null };
+  /** `t3 tui` started that server itself and it's still coming up. */
+  starting: boolean;
+} = { session: null, waitForSession: null, starting: false };
 
 const LOCAL_CONNECTION_ID = "tui-local";
 

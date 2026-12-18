@@ -115,7 +115,7 @@ function mount(shells: ReadonlyArray<EnvironmentThreadShell> = [thread], columns
   let test: ReturnType<typeof createTestApp> | null = null;
   const { dispose } = mountApp({}, registry, (options) => {
     test = createTestApp({ ...options, columns, rows: 30 });
-    return { ...test, redraw: test.settle, exit: () => {} };
+    return { ...test, redraw: test.settle, stop: () => {} };
   });
   return { app: test!, [Symbol.dispose]: dispose };
 }

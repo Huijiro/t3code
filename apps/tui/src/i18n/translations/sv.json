@@ -528,6 +528,15 @@
   "9f5cf4a4ae79d227": "försök igen nu",
   "a90194f8e4e2ca22": "redigera som utkast",
   "bb0f2d1d350ca525": "kasta",
+  "5ca2510555917132": [
+    "Startar ",
+    ["product"],
+    "-servern … För att använda en annan dators server, klistra in en parkopplings-URL från ",
+    ["command"],
+    " och tryck på ",
+    ["key"],
+    "."
+  ],
   "051a6da451b748f1": [
     "Ingen ",
     ["product"],

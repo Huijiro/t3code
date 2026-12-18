@@ -538,6 +538,15 @@
   "9f5cf4a4ae79d227": "jetzt erneut versuchen",
   "a90194f8e4e2ca22": "als Entwurf bearbeiten",
   "bb0f2d1d350ca525": "verwerfen",
+  "5ca2510555917132": [
+    "Der ",
+    ["product"],
+    "-Server startet … Um stattdessen den eines anderen Rechners zu nutzen, füge eine Kopplungs-URL aus ",
+    ["command"],
+    " ein und drücke ",
+    ["key"],
+    "."
+  ],
   "051a6da451b748f1": [
     "Hier läuft kein ",
     ["product"],

@@ -532,6 +532,15 @@
   "9f5cf4a4ae79d227": "reintentar ahora",
   "a90194f8e4e2ca22": "editar como borrador",
   "bb0f2d1d350ca525": "descartar",
+  "5ca2510555917132": [
+    "Iniciando el servidor de ",
+    ["product"],
+    "… Para usar el de otra máquina, pega una URL de emparejamiento de ",
+    ["command"],
+    " y pulsa ",
+    ["key"],
+    "."
+  ],
   "051a6da451b748f1": [
     "No hay ningún servidor de ",
     ["product"],

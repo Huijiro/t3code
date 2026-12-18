@@ -1,4 +1,5 @@
 import * as Duration from "effect/Duration";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -9,6 +10,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { Command, Flag, GlobalFlag } from "effect/cli";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeOS from "node:os";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -49,6 +52,37 @@ const issueLocalSession = Effect.fn("cli.tui.issueLocalSession")(function* (orig
   return { httpBaseUrl: origin, token: session.token };
 });
 
+/**
+ * `t3 serve` from this same install, as the desktop app runs its own: it lives while the TUI does.
+ * A separate process keeps the server's output off the screen and its work off the TUI's loop.
+ */
+const startLocalServer = Effect.fn("cli.tui.startLocalServer")(function* (flags: {
+  readonly baseDir: Option.Option<string>;
+  readonly devUrl: Option.Option<URL>;
+}) {
+  const args = [
+    "serve",
+    ...Option.match(flags.baseDir, { onNone: () => [], onSome: (dir) => ["--base-dir", dir] }),
+    ...Option.match(flags.devUrl, { onNone: () => [], onSome: (url) => ["--dev-url", url.href] }),
+  ];
+  const executable = yield* HostProcess.ExecutablePath;
+  const entry = (yield* HostProcess.IsExecutable)
+    ? []
+    : [...process.execArgv, (yield* HostProcess.Arguments)[1] ?? ""];
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  yield* spawner.spawn(
+    ChildProcess.make(executable, [...entry, ...args], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      // In the TUI's process group, so closing the terminal stops it too.
+      detached: false,
+      killSignal: "SIGINT",
+      forceKillAfter: "10 seconds",
+    }),
+  );
+});
+
 const pairFlag = Flag.String("pair").pipe(
   Flag.withDescription("Pair with a remote T3 Code server from its pairing URL."),
   Flag.optional,
@@ -66,6 +100,7 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
       const open = (local: {
         readonly session?: LocalSession;
         readonly waitForSession?: () => Promise<LocalSession>;
+        readonly startingServer?: boolean;
       }) =>
         Effect.promise(() => import("@t3tools/tui")).pipe(
           Effect.flatMap(({ runTui }) =>
@@ -73,6 +108,7 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
               runTui({
                 ...(local.session ? { local: local.session } : {}),
                 ...(local.waitForSession ? { waitForLocal: local.waitForSession } : {}),
+                ...(local.startingServer ? { startingLocal: true } : {}),
                 ...(Option.isSome(flags.pair) ? { pairingUrl: flags.pair.value } : {}),
                 cwd: process.cwd(),
               }),
@@ -87,7 +123,8 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
             if (Option.isSome(runtimeState)) {
               return yield* open({ session: yield* issueLocalSession(runtimeState.value.origin) });
             }
-            // No server yet: the TUI opens from its cache and signs in once one starts.
+            // No server yet: start one, open from the cache meanwhile, and sign in once it's up.
+            yield* startLocalServer(flags);
             const waitForServer = readLiveServerRuntimeState(config.serverRuntimeStatePath).pipe(
               Effect.flatMap(Effect.fromOption),
               // A session lives a day; a TUI left waiting longer has to be restarted anyway.
@@ -99,7 +136,7 @@ export const tuiCommand = Command.make("tui", { ...authLocationFlags, pair: pair
                 EnvironmentAuth.EnvironmentAuth | FileSystem.FileSystem | Scope.Scope
               >(),
             );
-            return yield* open({ waitForSession: () => run(waitForServer) });
+            return yield* open({ waitForSession: () => run(waitForServer), startingServer: true });
           }).pipe(
             Effect.scoped,
             Effect.provide(

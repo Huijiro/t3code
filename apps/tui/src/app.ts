@@ -134,7 +134,7 @@ import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.t
 import { drawPicture, type Picture, picture } from "./pictures.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
-import { isLocalEnvironment } from "./runtime.ts";
+import { isLocalEnvironment, localServer } from "./runtime.ts";
 import {
   createThreadMovePlanner,
   type ThreadMoveDestination,
@@ -255,7 +255,7 @@ export interface AppHandle {
   focus(id: string): boolean;
   focused(): string;
   redraw(): void;
-  exit(code?: number): void;
+  stop(): void;
 }
 
 export function startApp(options: AppOptions): Promise<number> {
@@ -2134,7 +2134,7 @@ export function mountApp<A extends AppHandle>(
           ]
         : []),
       { value: "keys", label: t`Edit keybindings`, group, run: editKeybindings },
-      { value: "quit", label: t`Quit`, group, run: () => app!.exit(0) },
+      { value: "quit", label: t`Quit`, group, run: () => app!.stop() },
     ];
     const threadItems = order.map((thread) => ({
       value: `thread:${keyOf(thread)}`,
@@ -2412,7 +2412,7 @@ export function mountApp<A extends AppHandle>(
       );
     }
     if (matchesShortcut(key, "ctrl+c")) {
-      app!.exit(0);
+      app!.stop();
       return true;
     }
     if (ui.pager) {
@@ -4905,7 +4905,9 @@ export function mountApp<A extends AppHandle>(
       2,
       hint.y,
       truncate(
-        t`No ${{ product: "T3 Code" }} server is running here. Start one and this connects, or paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`,
+        localServer.starting
+          ? t`Starting the ${{ product: "T3 Code" }} server… To use another machine's instead, paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`
+          : t`No ${{ product: "T3 Code" }} server is running here. Start one and this connects, or paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`,
         frame.rect.columns - 4,
       ),
       muted,
