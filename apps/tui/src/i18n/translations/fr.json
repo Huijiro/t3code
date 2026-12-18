@@ -546,6 +546,15 @@
   "9f5cf4a4ae79d227": "réessayer maintenant",
   "a90194f8e4e2ca22": "modifier comme brouillon",
   "bb0f2d1d350ca525": "abandonner",
+  "1390e74560d24a82": [
+    "Le serveur ",
+    ["product"],
+    " ne démarre pas. Lancez ",
+    ["command"],
+    " pour voir pourquoi, ou collez une URL d’appairage et appuyez sur ",
+    ["key"],
+    "."
+  ],
   "5ca2510555917132": [
     "Démarrage du serveur ",
     ["product"],

@@ -4,7 +4,7 @@
 
 ## Start
 
-Run `t3 tui`. With a T3 Code server running on this machine (the desktop app or `t3 serve`), it connects to it. With none running, it starts its own, as the desktop app does. That server stops when you quit the terminal app, and so does any agent still working on it. To keep agents running after you quit, start `t3 serve` yourself first. If you open the desktop app while that server is running, it asks you to stop the server first.
+Run `t3 tui`. With a T3 Code server running on this machine (the desktop app or `t3 serve`), it connects to it. With none running, it starts its own, as the desktop app does, and restarts it if it crashes. That server stops when you quit the terminal app, and so does any agent still working on it. To keep agents running after you quit, start `t3 serve` yourself first. If you open the desktop app while that server is running, it asks you to stop the server first.
 
 To use a server on another machine, run `t3 pair` there and start the terminal app with `t3 tui --pair <url>`, or paste the URL when it asks for one.
 

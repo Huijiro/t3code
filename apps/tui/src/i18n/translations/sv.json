@@ -528,6 +528,14 @@
   "9f5cf4a4ae79d227": "försök igen nu",
   "a90194f8e4e2ca22": "redigera som utkast",
   "bb0f2d1d350ca525": "kasta",
+  "1390e74560d24a82": [
+    ["product"],
+    "-servern startar inte. Kör ",
+    ["command"],
+    " för att se varför, eller klistra in en parkopplings-URL och tryck på ",
+    ["key"],
+    "."
+  ],
   "5ca2510555917132": [
     "Startar ",
     ["product"],

@@ -134,7 +134,7 @@ import { drawPicker, openPicker, type Picker, type PickerItem } from "./picker.t
 import { drawPicture, type Picture, picture } from "./pictures.ts";
 import { pane, shell } from "./primitives.ts";
 import { CARD_ID, createRequests, OTHER_ID, type Pending } from "./requests.ts";
-import { isLocalEnvironment, localServer } from "./runtime.ts";
+import { isLocalEnvironment, ownServerStatusAtom } from "./runtime.ts";
 import {
   createThreadMovePlanner,
   type ThreadMoveDestination,
@@ -4898,6 +4898,7 @@ export function mountApp<A extends AppHandle>(
 
   function drawPairing(frame: Frame) {
     const muted = frame.theme.muted;
+    const ownServer = atoms.get(ownServerStatusAtom);
     const [, title, hint, field, , status] = cut(frame.rect, "rows", [-1, 2, 2, 1, 1, -1]);
     text(frame, 2, title.y, "T3 Code", frame.theme.heading);
     text(
@@ -4905,9 +4906,11 @@ export function mountApp<A extends AppHandle>(
       2,
       hint.y,
       truncate(
-        localServer.starting
-          ? t`Starting the ${{ product: "T3 Code" }} server… To use another machine's instead, paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`
-          : t`No ${{ product: "T3 Code" }} server is running here. Start one and this connects, or paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`,
+        ownServer === "failed"
+          ? t`The ${{ product: "T3 Code" }} server won't start. Run ${{ command: "`t3 serve`" }} to see why, or paste a pairing URL and press ${{ key: "enter" }}.`
+          : ownServer !== null
+            ? t`Starting the ${{ product: "T3 Code" }} server… To use another machine's instead, paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`
+            : t`No ${{ product: "T3 Code" }} server is running here. Start one and this connects, or paste a pairing URL from ${{ command: "`t3 pair`" }} and press ${{ key: "enter" }}.`,
         frame.rect.columns - 4,
       ),
       muted,
@@ -5177,7 +5180,13 @@ export function mountApp<A extends AppHandle>(
     animating = false;
     const summary = atoms.get(connectionSummaryAtom);
     if (summary.ready && summary.environments.length === 0) {
-      drawPairing(frame);
+      // Only Ctrl+C from the app's keys: the rest assume a server. Unhandled, it exits with 130.
+      const quit = (key: Key) => {
+        if (!matchesShortcut(key, "ctrl+c")) return false;
+        app!.stop();
+        return true;
+      };
+      shell(frame, { id: "pairing", keysFirst: quit }, () => drawPairing(frame));
       atoms.endFrame();
       return;
     }

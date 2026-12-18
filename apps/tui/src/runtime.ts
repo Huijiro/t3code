@@ -114,13 +114,26 @@ const layerCapabilities = Layer.succeedContext(
 
 type LocalSession = { readonly httpBaseUrl: string; readonly token: string };
 
+/** A server `t3 tui` started itself; "failed" once it keeps exiting before it comes up. */
+export interface OwnServer {
+  readonly status: () => "starting" | "running" | "failed";
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
 /** The server `t3 tui` runs beside: its session, or a wait for one to start. Set before the first read. */
 export const localServer: {
   session: LocalSession | null;
   waitForSession: (() => Promise<LocalSession>) | null;
-  /** `t3 tui` started that server itself and it's still coming up. */
-  starting: boolean;
-} = { session: null, waitForSession: null, starting: false };
+  own: OwnServer | null;
+} = { session: null, waitForSession: null, own: null };
+
+/** How the server `t3 tui` started is doing, or null when it started none. */
+export const ownServerStatusAtom = Atom.make((get) => {
+  const own = localServer.own;
+  if (own === null) return null;
+  get.addFinalizer(own.subscribe(() => get.setSelf(own.status())));
+  return own.status();
+});
 
 const LOCAL_CONNECTION_ID = "tui-local";
 

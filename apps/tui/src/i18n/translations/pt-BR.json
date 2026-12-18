@@ -539,6 +539,15 @@
   "9f5cf4a4ae79d227": "tentar agora",
   "a90194f8e4e2ca22": "editar como rascunho",
   "bb0f2d1d350ca525": "descartar",
+  "1390e74560d24a82": [
+    "O servidor do ",
+    ["product"],
+    " não inicia. Execute ",
+    ["command"],
+    " para ver o motivo, ou cole uma URL de pareamento e pressione ",
+    ["key"],
+    "."
+  ],
   "5ca2510555917132": [
     "Iniciando o servidor do ",
     ["product"],
